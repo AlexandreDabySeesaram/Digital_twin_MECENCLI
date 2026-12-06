@@ -736,7 +736,7 @@ The FEM idea in one sentence
 
 ::: {.column width="45%"}
 
-![A lung simulated with the finite element method: the thin lines are the elements, courtesy of Haotian Xiao](Figures/Movies/cover_lung_logo_HD.mp4){height="440" loop="true" autoplay=true muted=true fig-align="center"}
+![A lung simulated with the finite element method: the thin lines are the elements, *courtesy of Haotian Xiao*](Figures/Movies/cover_lung_logo_HD.mp4){height="440" loop="true" autoplay=true muted=true fig-align="center"}
 
 :::
 
