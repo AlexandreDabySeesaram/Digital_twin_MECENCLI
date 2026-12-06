@@ -1,0 +1,171 @@
+<!-- Kalman filter slides removed from the MECENCLI (doctors) version on 2026-11-29.
+     Kept here for the master students' version: include with {{< include _parts/kalman_masters.qmd >}} after the slide
+     'A digital twin = parameter estimation fed live' in part2.qmd. They need the setup chunk of part2 (numpy, plotly, course_style, rng). -->
+
+## The Kalman filter in one idea {.fs150}
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* At each new measurement, the new estimate is a **weighted average**:
+$$ \text{estimate} = \text{prediction} + K \times (\text{measurement} - \text{prediction}) $$
+* The **gain** $K$ (between 0 and 1) depends on **who we trust more**:
+  * precise sensor, uncertain model → $K \approx 1$: follow the data
+  * noisy sensor, reliable model → $K \approx 0$: follow the model
+* The filter also **updates the uncertainty**: the estimate always comes with error bars
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Clinical analogy
+:::
+
+::: {.mybox-body}
+
+* A nurse sees a surprising SpO₂ reading
+  * Is the patient deteriorating, or is the probe loose?
+  * She weighs her **expectation** (the patient's trend) against the **new reading** and its **reliability**
+* The Kalman filter does exactly this, **optimally** and **automatically**
+
+:::
+
+::::
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Linear model and observations, Gaussian noise:
+$$ \vect{x}_{k+1} = \matrice{F}\vect{x}_k + \vect{w}_k,\;\; \vect{w}_k\sim\mathcal{N}(0,\matrice{Q}) \qquad \vect{y}_k = \matrice{H}\vect{x}_k + \vect{v}_k,\;\; \vect{v}_k\sim\mathcal{N}(0,\matrice{R}) $$
+**Predict**: $\;\hat{\vect{x}}_{k}^{-} = \matrice{F}\hat{\vect{x}}_{k-1}, \qquad \matrice{P}_{k}^{-} = \matrice{F}\matrice{P}_{k-1}\matrice{F}^T + \matrice{Q}$
+
+**Correct**: $\;\matrice{K}_k = \matrice{P}_{k}^{-}\matrice{H}^T\big(\matrice{H}\matrice{P}_{k}^{-}\matrice{H}^T + \matrice{R}\big)^{-1}$
+$$ \hat{\vect{x}}_k = \hat{\vect{x}}_{k}^{-} + \matrice{K}_k\big(\vect{y}_k - \matrice{H}\hat{\vect{x}}_{k}^{-}\big), \qquad \matrice{P}_k = (\matrice{I} - \matrice{K}_k\matrice{H})\,\matrice{P}_{k}^{-} $$
+Scalar case: $K = \dfrac{P^-}{P^- + R}\in[0,1]$. The Kalman filter is the optimal (minimum-variance) linear estimator.
+
+</details>
+:::
+
+## Kalman filter: try it
+
+:::: {.columns}
+
+::: {.column width="35%"}
+
+* Hidden **true** signal (e.g. a glucose level)
+* **Noisy** sensor readings every 5 min
+* **Kalman estimate** with 95% band
+* **Slider**: how much the filter trusts the **model** vs the **data**
+  * left: follows every noisy point
+  * right: smooth but **late**
+* The optimal setting uses the **real** noise levels
+
+:::
+
+::: {.column width="65%"}
+
+```{python}
+tt = np.arange(0, 600, 5)
+truth = 110 + 50 * np.exp(-0.5 * ((tt - 120) / 35) ** 2) + 35 * np.exp(-0.5 * ((tt - 400) / 40) ** 2) - 0.03 * tt
+R = 15.0 ** 2
+y = truth + rng.normal(0, 15.0, tt.size)
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=tt, y=truth, line=dict(color=NAVY, width=2, dash="dot"), name="True value"))
+fig.add_trace(go.Scatter(x=tt, y=y, mode="markers", marker=dict(color=GREY, size=6), name="Sensor"))
+Qs = [400.0, 60.0, 10.0, 1.0, 0.1]
+labels = ["trust data", "", "balanced", "", "trust model"]
+for Q in Qs:
+    # random-walk model with slope (constant velocity)
+    x = np.array([y[0], 0.0]); P = np.diag([R, 1.0])
+    F = np.array([[1, 1], [0, 1]]); H = np.array([[1.0, 0.0]])
+    Qm = Q * np.array([[1 / 3, 1 / 2], [1 / 2, 1]])
+    est, sd = [], []
+    for yk in y:
+        x = F @ x; P = F @ P @ F.T + Qm
+        S = H @ P @ H.T + R; K = P @ H.T / S
+        x = x + (K * (yk - H @ x)).ravel(); P = (np.eye(2) - K @ H) @ P
+        est.append(x[0]); sd.append(np.sqrt(P[0, 0]))
+    est, sd = np.array(est), np.array(sd)
+    fig.add_trace(go.Scatter(x=np.r_[tt, tt[::-1]], y=np.r_[est + 2 * sd, (est - 2 * sd)[::-1]], fill="toself",
+                             fillcolor="rgba(218,59,247,0.18)", line=dict(width=0), hoverinfo="skip", name="95% band"))
+    fig.add_trace(go.Scatter(x=tt, y=est, line=dict(color=PINK, width=3), name="Kalman estimate"))
+style(fig, 700, 460, "Time (min)", "Glucose (mg/dL)")
+add_slider(fig, ["trust data ←", "←", "balanced", "→", "→ trust model"], 2, always_visible=2, prefix="", active=2)
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Demo model ("constant velocity"): state $\vect{x} = (g, \dot g)$, $\;\matrice{F} = \begin{pmatrix}1 & \Delta t\\ 0 & 1\end{pmatrix}$, $\;\matrice{H} = (1\;\;0)$,
+$$ \matrice{Q} = q\begin{pmatrix}\Delta t^3/3 & \Delta t^2/2\\ \Delta t^2/2 & \Delta t\end{pmatrix}, \qquad R = \sigma_{\text{sensor}}^2 = 15^2 $$
+The slider changes $q$: large $q$ ⇒ uncertain model ⇒ $K\to 1$ (follow data); small $q$ ⇒ $K\to 0$ (follow model). Optimal when $q$ matches the true process noise.
+
+</details>
+:::
+
+## Kalman filters for big models {.fs140}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* The original Kalman filter is for **small, linear** models
+* Extensions for **non-linear** and **large** models:
+  * **Extended / Unscented** Kalman filters
+  * **Ensemble** Kalman filter: run an **ensemble** of ~50–100 simulations in parallel [@evensenSequentialDataAssimilation1994]
+  * **Reduced-order** filters, designed for **heart models** [@moireauJointStateParameter2008]
+  * **Variational** methods (4D-Var): fit a whole time window at once
+* **Joint state–parameter estimation**: estimate the patient's **parameters** (stiffness, contractility...) while tracking the **state** (pressures, volumes...)
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Again, the cost
+:::
+
+::: {.mybox-body}
+
+* Ensemble filter on a 3D heart: **100 simulations per time step**
+* Possible on a supercomputer for research, **not at the bedside**
+* For **0D models** (next section) Kalman filters run **in real time on a phone**
+
+:::
+
+::::
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+**Ensemble Kalman filter**: $N_e$ simulations $\vect{x}^{(i)}$; replace $\matrice{P}^-$ by the ensemble covariance
+$$ \matrice{P}^{-} \approx \frac{1}{N_e - 1}\sum_{i}\big(\vect{x}^{(i)} - \bar{\vect{x}}\big)\big(\vect{x}^{(i)} - \bar{\vect{x}}\big)^T, \qquad \vect{x}^{(i)} \leftarrow \vect{x}^{(i)} + \matrice{K}\big(\vect{y} + \vect{v}^{(i)} - \matrice{H}\vect{x}^{(i)}\big) $$
+**Joint state–parameter estimation**: augmented state $\vect{z} = (\vect{x}, \boldsymbol{\theta})$ with $\boldsymbol{\theta}_{k+1} = \boldsymbol{\theta}_k$; the correlation between $\boldsymbol{\theta}$ and the observed $\vect{x}$ in $\matrice{P}$ updates the parameters.
+
+**4D-Var**: $\min_{\vect{x}_0} \tfrac12\|\vect{x}_0 - \vect{x}_b\|^2_{\matrice{B}^{-1}} + \tfrac12\sum_k \|\vect{y}_k - \matrice{H}\vect{x}_k(\vect{x}_0)\|^2_{\matrice{R}^{-1}}$, gradient by adjoint.
+
+</details>
+:::
+

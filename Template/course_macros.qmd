@@ -1,0 +1,10 @@
+::: {.hidden}
+$$
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\newcommand{\matrice}[1]{\boldsymbol{#1}}
+\DeclareMathOperator*{\argmin}{arg\,min}
+\definecolor{Blue}{RGB}{58, 70, 245}
+\definecolor{LGreen}{RGB}{62,128,102}
+\definecolor{VioletLMS_2}{RGB}{162, 32, 185}
+$$
+:::

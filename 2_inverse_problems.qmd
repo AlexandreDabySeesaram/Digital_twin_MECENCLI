@@ -1,0 +1,21 @@
+---
+title: "Part 2 · Personalisation: inverse problems and data assimilation"
+subtitle: "MECENCLI · Digital Twins for Medicine"
+date: today
+author:
+    - name: Alexandre Daby-Seesaram <sup><span style="color:#a6ce39ff">[{{< iconify fa-brands:orcid >}}](https://orcid.org/0000-0002-2374-0971)</span></sup>
+      affiliations:
+        - ref: ensta
+affiliations:
+- id: ensta
+  name: LMI, ENSTA, IP Paris, France
+---
+
+{{< include _parts/part2.qmd >}}
+
+{{< include _parts/glossary.qmd >}}
+
+## References {.scrollable}
+
+::: {#refs}
+:::

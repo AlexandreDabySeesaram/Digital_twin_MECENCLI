@@ -1,0 +1,1369 @@
+# Part 2 · Personalisation: inverse problems and data assimilation {.part-slide}
+
++--------------------------------------------------------------+
+|  1. **Why personalise? Forward and inverse problems**        |
++--------------------------------------------------------------+
+|  2. **Calibration by optimisation: FEMU and friends**        |
++--------------------------------------------------------------+
+|  3. **Data assimilation: following the patient in time**     |
++--------------------------------------------------------------+
+|  4. **0D digital twins: circulation, ventilation, diabetes** |
++--------------------------------------------------------------+
+
+{{< include Template/course_macros.qmd >}}
+
+```{python}
+import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from course_style import *
+rng = np.random.default_rng(3)
+```
+
+# 1. Why personalise? {.part-slide}
+
+## A model has parameters, a patient has values
+
+:::: {.columns}
+
+::: {.column width="40%"}
+
+* In Part 1 we built a **lung model**. Its behaviour depends on a few **parameters** $\{\mu_i\}$:
+  * tissue **stiffness** $E$ (healthy or fibrotic)
+  * **pleural pressure** and its gradient
+  * direction of **gravity** (patient lying, sitting...)
+* With **textbook** values we get a **textbook lung**
+* The parameters of **this** patient are **unknown**, and mostly **cannot be measured directly**
+  * we cannot put a stiffness meter inside the lung
+
+:::
+
+::: {.column width="60%"}
+
+![](Figures/Course/dt_pipeline.svg){.nostretch width="100%"}
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Personalisation
+:::
+
+::: {.mybox-body}
+
+* Find the parameter values for which **the model reproduces what we observe** on the patient (images, pressures, flows...).
+
+:::
+
+::::
+
+## What can we observe?
+
+| Data | What it tells the model | Typical use |
+|:----------------------|:--------------------------------------------|:-------------------------|
+| **CT / MRI** (static) | Geometry: the shape of the organ | building the mesh |
+| **CT / MRI** at 2+ instants, **4D** imaging | Motion of every point → displacement fields | stiffness, regional function |
+| **Elastography** (ultrasound, MR (magnetic resonance)) | Local stiffness (indirectly, from wave speed) | liver fibrosis, tumours |
+| **Pressure, flow** (catheter, ventilator, cuff) | Global loads and responses | compliance, resistance |
+| **Wearables, CGM, ECG** (continuous glucose monitor, electrocardiogram) | Continuous time series | monitoring, alarms, control |
+| **Lab tests, biopsies** | Biology, composition | priors on parameters |
+
+: {tbl-colwidths="[25,45,30]"}
+
+::: {.fragment}
+
+* Data are **indirect, partial, noisy**, and come at **different times and scales**. The model is the **glue** that combines them.
+
+:::
+
+```{python}
+dat = [("CT / MRI", 3e7, 2), ("4D CT (one breath)", 0.5, 2), ("Elastography", 3e7, 2), ("Ventilator", 0.01, 0), ("Catheter pressure", 0.002, 0),
+       ("ECG", 0.001, 1), ("CGM", 300, 0), ("Lab tests", 86400, 0), ("Biopsy", 1e7, 1)]
+pos = {"CT / MRI": "top center", "Elastography": "bottom center", "Ventilator": "top center", "Catheter pressure": "bottom center", "ECG": "top center",
+       "CGM": "top center", "Lab tests": "top center", "Biopsy": "bottom center", "4D CT (one breath)": "top center"}
+fig = go.Figure(go.Scatter(x=[np.log10(d[1]) for d in dat], y=[d[2] + (0.12 if d[0] == "CT / MRI" else -0.12 if d[0] == "Elastography" else 0) for d in dat],
+                           mode="markers+text", text=[d[0] for d in dat], textposition=[pos[d[0]] for d in dat],
+                           marker=dict(size=14, color=[[GREY, PINK, TEAL][d[2]] for d in dat]), textfont=dict(size=13, color=NAVY), hoverinfo="skip"))
+style(fig, None, 215, "Time between two measurements", None)
+fig.update_xaxes(tickvals=np.log10([1e-3, 1, 60, 3600, 86400, 2.6e6]), ticktext=["1 ms", "1 s", "1 min", "1 h", "1 day", "1 month"], range=[-3.4, 8])
+fig.update_yaxes(tickvals=[0, 1, 2], ticktext=["one number", "a few signals", "a 3D map"], range=[-0.5, 2.6])
+fig.update_layout(showlegend=False, margin=dict(l=110, r=10, t=5, b=45))
+fig.show()
+```
+
+## Forward and inverse problems
+
+![](Figures/Course/forward_inverse.svg){.nostretch width="85%" fig-align="center"}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* **Forward**: given the parameters, compute what we would observe (Part 1: simulation)
+
+:::
+
+::: {.column width="50%"}
+
+* **Inverse**: given what we observe, find the parameters
+  * **Diagnosis** is an inverse problem: from symptoms back to the cause
+
+:::
+
+::::
+
+## Parameter estimation in one line
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* Model (Part 1): $\;\vect{y} = \mathcal{M}(\vect{c};\, \boldsymbol{\mu})$
+* We **measure** $\vect{y}_{\text{obs}}$ for known inputs $\vect{c}$, and look for the parameters that **best explain** it:
+$$ \hat{\boldsymbol{\mu}} = \argmin_{\boldsymbol{\mu}} \; \underbrace{\big\| \vect{y}_{\text{obs}} - \mathcal{M}(\vect{c};\boldsymbol{\mu}) \big\|^2}_{\text{misfit to the patient's data}} \; + \; \underbrace{\alpha\,\big\|\boldsymbol{\mu} - \boldsymbol{\mu}_0\big\|^2}_{\text{prior knowledge}} $$
+* $\hat{\boldsymbol{\mu}}$ is the **personalised** model: it can now **predict** outputs we did not measure, or the response to a **new** input $\vect{c}'$:
+$$ \vect{y}_{\text{pred}} = \mathcal{M}(\vect{c}';\, \hat{\boldsymbol{\mu}}) $$
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Three questions to always ask
+:::
+
+::: {.mybox-body}
+
+1. Are the parameters **identifiable** from these data?
+2. How **uncertain** is $\hat{\boldsymbol{\mu}}$?
+3. Is the model valid for the **new** input $\vect{c}'$?
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Example: the ventilated patient
+:::
+
+::: {.mybox-body}
+
+* Model: $P = R\,\dot V + V/C + \text{PEEP}$ (PEEP: positive end-expiratory pressure)
+* Measured: $P$, $\dot V$, $V$ over one breath
+* Estimated: $\hat R$, $\hat C$ (two numbers)
+* Prediction: plateau pressure for a **different tidal volume** before changing the setting
+
+:::
+
+::::
+
+
+:::
+
+::::
+
+## Inverse problems are often ill-posed
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+A problem is **well posed** [@hadamardProblemesAuxDerivees1902] if its solution
+
+1. **exists**,
+2. is **unique**,
+3. depends **continuously** on the data (small noise → small change).
+
+Inverse problems often break 2 or 3:
+
+* **Non-uniqueness**: different parameters → same observations
+  * *like different diseases giving the same symptoms*
+* **Instability**: a little noise in the data → a large error on the parameters
+  * *like over-interpreting a borderline lab value*
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+What we do about it
+:::
+
+::: {.mybox-body}
+
+* Measure **more / better** data (other modalities, other instants)
+* Add **prior knowledge** (physiological ranges) → *regularisation*
+* Reduce the number of unknown parameters
+* Quantify the **uncertainty** instead of giving one number
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Rule of thumb
+:::
+
+::: {.mybox-body}
+
+* **Fewer parameters than what the data can tell**. A model with 50 unknowns and 3 measurements cannot be personalised.
+
+:::
+
+::::
+
+:::
+
+::::
+
+## Example: what can a ventilator curve tell?
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+![](Figures/Course/one_compartment.svg){width="100%"}
+
+$$ \underbrace{P_{aw}}_{\text{measured}} = \underbrace{R\,\dot V}_{\text{push air through airways}} + \underbrace{V / C}_{\text{inflate the balloon}} + \text{PEEP} $$
+
+* $P_{aw}$: airway pressure read by the ventilator (cmH₂O); $\dot V$: flow (L/s); $V$: volume above end-expiration (mL)
+* **Unknown parameters**: resistance $R$ (cmH₂O·s/L) and compliance $C$ (mL/cmH₂O)
+* **Passive exhalation**: $V$ decays like $e^{-t/(RC)}$, so it only tells the **product** $R \times C$ (time constant)
+* Adding an **end-inspiratory hold** (plateau pressure) pins down $C$ → unique answer
+
+:::
+
+::: {.column width="55%"}
+
+* The map shows the **misfit** for each pair $(R, C)$, dark = good fit. A **valley**: many pairs fit equally well → **not identifiable**. **Drag to rotate** and see the valley in 3D
+
+
+```{python}
+t = np.linspace(0, 2.0, 60)
+R0, C0, VT = 10.0, 50.0, 500.0            # cmH2O·s/L, mL/cmH2O, mL
+meas = VT * np.exp(-t / (R0 * C0 / 1000)) + rng.normal(0, 8.0, t.size)
+Rs = np.linspace(3, 25, 120)
+Cs = np.linspace(15, 110, 120)
+RR, CC = np.meshgrid(Rs, Cs)
+J1 = np.array([[np.mean((VT * np.exp(-t / (r * c / 1000)) - meas) ** 2) for r in Rs] for c in Cs])
+J2 = J1 + 60 * (CC - C0) ** 2   # + plateau pressure: P_plat - PEEP = VT / C
+fig = go.Figure()
+for J, vis in [(J1, True), (J2, False)]:
+    Z = np.log10(J + 1e-3)
+    fig.add_trace(go.Surface(x=Rs, y=Cs, z=Z, colorscale="Purples_r", showscale=False, visible=vis,
+                             contours=dict(z=dict(show=True, color="white", width=1, start=float(Z.min()), end=float(Z.max()),
+                                                  size=float(Z.max() - Z.min()) / 14)),
+                             hovertemplate="R=%{x:.1f} cmH₂O·s/L<br>C=%{y:.0f} mL/cmH₂O<br>log₁₀ misfit=%{z:.2f}<extra></extra>"))
+zt = [float(np.log10(J1[np.abs(Cs - C0).argmin(), np.abs(Rs - R0).argmin()] + 1e-3)),
+      float(np.log10(J2[np.abs(Cs - C0).argmin(), np.abs(Rs - R0).argmin()] + 1e-3))]
+fig.add_trace(go.Scatter3d(x=[R0], y=[C0], z=[zt[0] + 0.15], mode="markers", marker=dict(symbol="circle", size=6, color=PINK, line=dict(color="white", width=2)), name="true patient"))
+fig.add_trace(go.Scatter3d(x=[R0], y=[C0], z=[zt[1] + 0.15], mode="markers", marker=dict(symbol="circle", size=6, color=PINK, line=dict(color="white", width=2)), name="true patient",
+                           visible=False, showlegend=False))
+style(fig, None, 470)
+fig.update_layout(
+    scene=dict(xaxis_title="R (cmH₂O·s/L)", yaxis_title="C (mL/cmH₂O)", zaxis_title="log₁₀ misfit",
+               camera=dict(eye=dict(x=0, y=0, z=2.0), up=dict(x=0, y=1, z=0), projection=dict(type="orthographic")),
+               aspectmode="manual", aspectratio=dict(x=1.6, y=1.32, z=0.7)),
+    margin=dict(l=0, r=0, t=10, b=90),
+    updatemenus=[dict(type="buttons", direction="right", x=0.0, y=-0.08, xanchor="left", buttons=[
+        dict(label="Passive exhalation only", method="update", args=[{"visible": [True, False, True, False]}]),
+        dict(label="+ plateau pressure", method="update", args=[{"visible": [False, True, False, True]}])])])
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Passive exhalation ($P_{aw} = \text{PEEP}$): $R\,\dot V + \dfrac{V}{C} = 0 \;\Rightarrow\; V(t) = V_T\, e^{-t/(RC)}$
+
+Misfit $J(R,C) = \sum_k \big(V_k^{\text{meas}} - V_T e^{-t_k/(RC)}\big)^2$ depends on $R$ and $C$ **only through** $\tau = RC$: the sensitivities $\partial_R J$ and $\partial_C J$ are proportional, so the Hessian is singular (zero eigenvalue along $RC = $ const).
+
+End-inspiratory hold (no flow): $P_{\text{plat}} - \text{PEEP} = V_T / C$ fixes $C$, then $R = \tau / C$.
+
+</details>
+:::
+
+# 2. Calibration by optimisation {.part-slide}
+
+## Calibration = minimising a misfit
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* Choose parameters $\boldsymbol{\mu}$, run the model, compare with the $n$ measurements:
+$$ J(\boldsymbol{\mu}) = \sum_{i=1}^{n} \big(\underbrace{y_{\text{obs},i}}_{\text{measured}} - \underbrace{\mathcal{M}_i(\vect{c};\boldsymbol{\mu})}_{\text{simulated}}\big)^2 $$
+* $J$ is the **misfit** (or *cost*, *loss*): zero if the model matches perfectly
+* **Personalised parameters** $\hat{\boldsymbol{\mu}}$ = the ones that make $J$ smallest
+* An **optimisation algorithm** explores parameter space, like a hiker going **downhill** in fog, feeling the slope under their feet
+
+```{python}
+tq = np.linspace(0, 1, 60); Qc = 0.5; Vq = 1000 * Qc * tq          # constant flow 0.5 L/s, volume (mL)
+Pobs = 12 * Qc + Vq / 40 + 5 + np.random.default_rng(1).normal(0, 0.4, tq.size)   # true C = 40 mL/cmH2O
+Cg = np.linspace(15, 90, 300)
+Jc = np.array([np.sum((Pobs - 12 * Qc - Vq / c - 5) ** 2) for c in Cg])
+Jf = lambda c: np.sum((Pobs - 12 * Qc - Vq / c - 5) ** 2)
+cs = [85.0]
+for _ in range(5):                                # damped Gauss-Newton steps on log C
+    c = cs[-1]; r = Pobs - 12 * Qc - Vq / c - 5; Jm = -Vq / c
+    cs.append(c * np.exp(0.45 * np.sum(Jm * r) / np.sum(Jm * Jm)))
+fig = go.Figure(go.Scatter(x=Cg, y=Jc, line=dict(color=NAVY, width=3), name=r"misfit"))
+fig.add_trace(go.Scatter(x=cs, y=[Jf(c) for c in cs], mode="markers+lines", marker=dict(color=PINK, size=10), line=dict(color=PINK, dash="dot"), name="optimiser steps"))
+fig.add_annotation(x=cs[-1], y=Jf(cs[-1]), text=f"Ĉ = {cs[-1]:.0f} mL/cmH₂O", showarrow=True, ay=-40, font=dict(color=PINK))
+style(fig, None, 260, "Compliance C (mL/cmH₂O)", r"$J(C)\ (\mathrm{cmH_2O}^2)$")
+fig.update_yaxes(type="log", dtick=1, exponentformat="power", range=[0.5, 4.2])
+fig.update_xaxes(range=[25, 90])
+fig.update_layout(margin=dict(l=65, r=10, t=30, b=45))
+fig.show()
+```
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Vocabulary
+:::
+
+::: {.mybox-body}
+
+* **Calibration**, **identification**, **personalisation**, **fitting**, **training** (in AI): all the same idea
+* **Least squares**: the misfit above (Gauss, 1800s)
+* **Gradient**: the slope of $J$, tells which direction is downhill
+
+:::
+
+::::
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Measurements $\vect{y}_{\text{obs}}\in\mathbb{R}^{n}$, model $\mathcal{M}(\boldsymbol{\mu})$ (observation of the FE (finite element) solution), noise covariance $\matrice{\Sigma}$:
+$$ \hat{\boldsymbol{\mu}} = \argmin_{\boldsymbol{\mu}} \; J(\boldsymbol{\mu}) = \tfrac12 \big(\vect{y}_{\text{obs}} - \mathcal{M}(\boldsymbol{\mu})\big)^T \matrice{\Sigma}^{-1} \big(\vect{y}_{\text{obs}} - \mathcal{M}(\boldsymbol{\mu})\big) $$
+**Gauss–Newton** step, with sensitivity matrix $\matrice{S} = \partial \mathcal{M}/\partial \boldsymbol{\mu}$:
+$$ \big(\matrice{S}^T\matrice{\Sigma}^{-1}\matrice{S}\big)\,\Delta\boldsymbol{\mu} = \matrice{S}^T\matrice{\Sigma}^{-1}\big(\vect{y}_{\text{obs}} - \mathcal{M}(\boldsymbol{\mu})\big) $$
+(Levenberg–Marquardt adds $\lambda \matrice{I}$ to the left-hand side for robustness.) This is what the FEMU (Finite Element Model Updating) demo runs.
+
+</details>
+:::
+
+## Finite Element Model Updating (FEMU)
+
+:::: {.columns}
+
+::: {.column width="58%"}
+
+![](Figures/Course/femu_loop.svg){width="100%"}
+
+* The most **general** approach [@avrilOverviewIdentificationMethods2008]: any model, any measurement (displacements from **image registration**, volumes, pressures...)
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+The catch
+:::
+
+::: {.mybox-body}
+
+* Typically **10 to 1000 iterations**, each a **full simulation**: 1 h × 200 iterations ≈ **8 days**
+
+:::
+
+::::
+
+:::
+
+::: {.column width="42%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Step 4: how are the new parameters chosen?
+:::
+
+::: {.mybox-body}
+
+* The misfit $J(\boldsymbol{\mu})$ is one number per guess: it says **how bad**, not **where to go**
+* So we also measure the **slope** of $J$: nudge each parameter a little, re-simulate, see whether $J$ goes up or down
+* **Step downhill**: change $\boldsymbol{\mu}$ in the direction where $J$ decreases fastest
+* **How far?** Large steps when $J$ drops well, small careful steps when it does not (a trial step that makes $J$ worse is rejected)
+* Stop when $J$ no longer decreases: $\hat{\boldsymbol{\mu}}$ found
+
+:::
+
+::::
+
+* Watch these steps on the ventilated lung, next slide
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Residual $\vect{r}(\boldsymbol{\mu}) = \vect{y}_{\text{obs}} - \mathcal{M}(\boldsymbol{\mu})$, misfit $J = \|\vect{r}\|^2$, sensitivity matrix $\matrice{S} = \partial \mathcal{M} / \partial \boldsymbol{\mu}$ (one column per parameter, by finite differences or the adjoint).
+
+* **Gradient descent**: $\boldsymbol{\mu}_{k+1} = \boldsymbol{\mu}_k - \alpha\, \nabla J(\boldsymbol{\mu}_k)$, with $\nabla J = -2\,\matrice{S}^T \vect{r}$ and step length $\alpha$
+* **Levenberg–Marquardt** (used on the next slide): $\big(\matrice{S}^T\matrice{S} + \lambda\,\mathrm{diag}(\matrice{S}^T\matrice{S})\big)\, \Delta\boldsymbol{\mu} = \matrice{S}^T \vect{r}$, $\;\boldsymbol{\mu}_{k+1} = \boldsymbol{\mu}_k + \Delta\boldsymbol{\mu}$. If $J$ decreases: accept and divide $\lambda$ by 3 (towards Gauss–Newton, fast); otherwise reject and multiply $\lambda$ by 3 (towards a small gradient step, safe).
+
+</details>
+:::
+
+## FEMU in action: the ventilated lung
+
+:::: {.columns}
+
+::: {.column width="30%"}
+
+* Same lung, same model, with a mild **stiffening** when the lung fills (real lungs are not perfect springs):
+$$ P_{aw} = R\,\dot V + \frac{V}{C}\Big(1 + \frac{V}{V_0}\Big) + \text{PEEP} $$
+  ($V_0$ = 0.6 L, known)
+* Measured: airway **pressure** during a volume-controlled breath (constant flow)
+* **Right**: the **misfit landscape** $J(R, C)$, dark = good fit
+* Start from a **poor guess**; **move the slider**: each iteration goes **downhill** towards the minimum
+* Safeguarded steps (Levenberg–Marquardt): a step that makes the fit worse is **refused**
+
+:::
+
+::: {.column width="70%"}
+
+```{python}
+tm = np.linspace(0.02, 1.0, 25)                # inspiration, s
+Qf, PEEP = 0.5, 5.0                            # constant flow (L/s), PEEP (cmH2O)
+V0 = 0.6                                       # stiffening volume (L), known
+Paw = lambda tt, R, C: R * Qf + Qf * tt / (C / 1000) * (1 + Qf * tt / V0) + PEEP
+Pmeas = Paw(tm, 10.0, 50.0) + rng.normal(0, 0.4, tm.size)
+p = np.array([25.0, 15.0])                     # poor initial guess (R, C)
+hist = [p.copy()]
+lam = 1e-2                                     # Levenberg-Marquardt damping
+for it in range(6):
+    R, C = p
+    r = Pmeas - Paw(tm, R, C)
+    Jac = np.stack([np.full_like(tm, Qf), -Qf * tm * 1000 / C ** 2 * (1 + Qf * tm / V0)], axis=1)
+    H = Jac.T @ Jac
+    for _ in range(30):                        # increase damping until the misfit decreases
+        p_new = p + np.linalg.solve(H + lam * np.diag(np.diag(H)), Jac.T @ r)
+        r_new = Pmeas - Paw(tm, *p_new)
+        if p_new[1] > 0 and r_new @ r_new < r @ r:
+            p, lam = p_new, lam / 3
+            break
+        lam *= 3
+    hist.append(p.copy())
+hist = np.array(hist)
+
+Rg = np.linspace(3, 28, 120)
+Cg = np.linspace(10, 100, 120)
+RR, CC = np.meshgrid(Rg, Cg)
+JJ = np.sum((Pmeas[:, None, None] - Paw(tm[:, None, None], RR, CC)) ** 2, axis=0)
+
+tf = np.linspace(0, 1.0, 200)
+fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.16, subplot_titles=("", "Misfit landscape (log J)"))
+fig.add_trace(go.Scatter(x=tm, y=Pmeas, mode="markers", marker=dict(size=8, color=NAVY), name="Measured pressure"), 1, 1)
+fig.add_trace(go.Contour(x=Rg, y=Cg, z=np.log10(JJ), colorscale=[[0, "#170f38"], [0.35, "#3a46f5"], [1, "#f4f4fb"]],
+                         contours=dict(showlines=True, coloring="heatmap"), line=dict(width=0.5, color="white"),
+                         showscale=False, hoverinfo="skip", name="log J"), 1, 2)
+for i, (R, C) in enumerate(hist):
+    J = float(np.sum((Pmeas - Paw(tm, R, C)) ** 2))
+    fig.add_trace(go.Scatter(x=tf, y=Paw(tf, R, C), mode="lines", line=dict(color=PINK, width=3),
+                             name=f"Model (misfit {J:.0f})"), 1, 1)
+    fig.add_trace(go.Scatter(x=hist[:i + 1, 0], y=hist[:i + 1, 1], mode="lines+markers",
+                             line=dict(color=PINK, width=2), marker=dict(size=7, color=PINK),
+                             showlegend=False, hoverinfo="skip"), 1, 2)
+    fig.add_trace(go.Scatter(x=[R], y=[C], mode="markers", marker=dict(size=15, color=PINK, symbol="x",
+                             line=dict(width=1, color="white")), showlegend=False,
+                             hovertemplate="R=%{x:.1f}<br>C=%{y:.0f}<extra></extra>"), 1, 2)
+style(fig, None, 480)
+fig.update_xaxes(title_text="Time (s)", row=1, col=1)
+fig.update_yaxes(title_text="Airway pressure (cmH₂O)", row=1, col=1)
+fig.update_xaxes(title_text="R (cmH₂O·s/L)", showgrid=False, row=1, col=2)
+fig.update_yaxes(title_text="C (mL/cmH₂O)", showgrid=False, row=1, col=2)
+fig.update_layout(margin=dict(t=70))
+fig.update_annotations(yshift=12, font=dict(size=14, color=NAVY))
+add_slider(fig, list(range(len(hist))), 3, always_visible=2, prefix="Iteration: ", active=0)
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Model during inspiration with constant flow $\dot V$ (so $V = \dot V\, t$): $P_{aw}(t;\,R, C) = R\,\dot V + \dfrac{\dot V\, t}{C}\Big(1 + \dfrac{\dot V\, t}{V_0}\Big) + \text{PEEP}$, parameters $\boldsymbol{\mu} = (R, C)$.
+
+Misfit over the $n$ measured samples: $J(\boldsymbol{\mu}) = \sum_{i=1}^{n} \big(P_i^{\text{meas}} - P_{aw}(t_i;\boldsymbol{\mu})\big)^2 = \|\vect{r}(\boldsymbol{\mu})\|^2$
+
+Sensitivities (matrix $\matrice{S}$, one column per parameter): $\dfrac{\partial P_{aw}}{\partial R} = \dot V, \qquad \dfrac{\partial P_{aw}}{\partial C} = -\dfrac{\dot V\, t}{C^2}\Big(1 + \dfrac{\dot V\, t}{V_0}\Big)$
+
+**Gauss–Newton** step (linearise the model, solve a small least-squares problem): $\big(\matrice{S}^T\matrice{S}\big)\,\Delta\boldsymbol{\mu} = \matrice{S}^T\vect{r}$
+
+From a poor guess the linearisation can be wrong and the full step can **overshoot** (e.g. a negative compliance).
+
+**Levenberg–Marquardt** adds a damping $\lambda$: $\big(\matrice{S}^T\matrice{S} + \lambda\,\mathrm{diag}(\matrice{S}^T\matrice{S})\big)\,\Delta\boldsymbol{\mu} = \matrice{S}^T\vect{r}$
+
+* step accepted if $J$ decreases (then $\lambda \leftarrow \lambda/3$: bolder next time)
+* otherwise refused and $\lambda \leftarrow 3\lambda$ (shorter step, closer to steepest descent)
+
+</details>
+:::
+
+## Regularisation: adding what we already know
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* When data are not enough, we add a **penalty** for implausible parameters:
+$$
+\begin{aligned}
+J(\boldsymbol{\mu}) = \; & \underbrace{\big\|\vect{y}_{\text{obs}} - \mathcal{M}(\vect{c};\boldsymbol{\mu})\big\|^2}_{\text{listen to the patient}} \\
+& + \alpha\, \underbrace{\big\|\boldsymbol{\mu} - \boldsymbol{\mu}_0\big\|^2}_{\text{listen to physiology}}
+\end{aligned}
+$$
+* $\boldsymbol{\mu}_0$: typical (population) values; $\alpha$ sets the balance
+  * $\alpha$ too small: the answer chases the **noise**
+  * $\alpha$ too large: every patient looks **average**
+* Same reasoning as a clinician interpreting an odd value: *"is this plausible for this patient?"*
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Other forms of prior knowledge
+:::
+
+::: {.mybox-body}
+
+* **Bounds**: compliance and stiffness are positive, within known ranges
+* **Smoothness**: neighbouring tissue regions are similar
+* **Structure**: few regions (healthy / fibrotic) rather than one value per element
+* **Population data**: distribution over a cohort
+
+:::
+
+::::
+
+:::
+
+::: {.column width="45%"}
+
+
+```{python}
+mu = np.linspace(10, 90, 400)
+Jd = 0.4 * (1 - np.exp(-((mu - 60) / 14) ** 2)) + 0.12 * np.sin(mu / 3.1) * np.exp(-((mu - 55) / 25) ** 2) + 0.18
+Jp = ((mu - 40) / 40) ** 2
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=mu, y=Jd, line=dict(color=NAVY, width=2.5), name="patient data (flat, noisy)"))
+fig.add_trace(go.Scatter(x=mu, y=0.5 * Jp, line=dict(color=TEAL, dash="dash", width=2.5), name="physiology (μ₀ = 40)"))
+tot = Jd + 0.5 * Jp
+fig.add_trace(go.Scatter(x=mu, y=tot, line=dict(color=PINK, width=3.5), name="sum"))
+fig.add_trace(go.Scatter(x=[mu[tot.argmin()]], y=[tot.min()], mode="markers", marker=dict(color=PINK, size=12), name="μ̂", showlegend=False))
+style(fig, None, 400, "Parameter μ (e.g. compliance, mL/cmH₂O)", "Misfit (a.u.)", legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", font=dict(size=12)))
+fig.update_yaxes(range=[0, 1.0]); fig.update_layout(margin=dict(l=55, r=10, t=55, b=45))
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+**Tikhonov** regularisation, with prior value $\boldsymbol{\mu}_0$ and prior covariance $\matrice{\Gamma}$:
+$$ J_\alpha(\boldsymbol{\mu}) = \tfrac12 \|\vect{y}_{\text{obs}} - \mathcal{M}(\boldsymbol{\mu})\|^2_{\matrice{\Sigma}^{-1}} + \tfrac{\alpha}{2} \|\boldsymbol{\mu} - \boldsymbol{\mu}_0\|^2_{\matrice{\Gamma}^{-1}} $$
+Linear model $\mathcal{M}(\boldsymbol{\mu}) = \matrice{A}\boldsymbol{\mu}$: $\;\boldsymbol{\mu}_\alpha = \boldsymbol{\mu}_0 + \big(\matrice{A}^T\matrice{\Sigma}^{-1}\matrice{A} + \alpha\matrice{\Gamma}^{-1}\big)^{-1}\matrice{A}^T\matrice{\Sigma}^{-1}(\vect{y}_{\text{obs}} - \matrice{A}\boldsymbol{\mu}_0)$
+
+Small singular values of $\matrice{A}$ amplify noise; the $\alpha$ term bounds this amplification. Smoothness priors use $\|\nabla \boldsymbol{\mu}\|^2$ instead (total variation: $\|\nabla \boldsymbol{\mu}\|_1$). $\alpha$ chosen by L-curve or discrepancy principle.
+
+</details>
+:::
+
+## How does the optimiser know where to go?
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Gradient-free methods
+:::
+
+::: {.mybox-body}
+
+* Try points, keep the best (genetic algorithms, Nelder–Mead, Bayesian optimisation)
+* [Simple, robust, need only the model as a black box]{.positive}
+* [Many simulations, poor with more than a few parameters]{.important}
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Gradient-based methods
+:::
+
+::: {.mybox-body}
+
+* Follow the slope of $J$
+* Slope by **finite differences**: wiggle each parameter → $N+1$ simulations per step
+* Slope by the **adjoint method**: about **2 simulations** per step, **whatever the number of parameters**
+* [Fast, scale to many parameters]{.positive}
+* [Need access to the inside of the model]{.important}
+
+:::
+
+::::
+
+:::
+
+::::
+
+* Modern AI tools compute such slopes **automatically** (*automatic differentiation*): a key link with Part 4.
+
+```{python}
+a1, a2 = np.linspace(-2, 2, 160), np.linspace(-1, 3, 160)
+A1, A2 = np.meshgrid(a1, a2)
+Jr = lambda x, y: (1 - x) ** 2 + 8 * (y - x ** 2) ** 2
+gx = lambda x, y: np.array([-2 * (1 - x) - 32 * x * (y - x ** 2), 16 * (y - x ** 2)])
+rr = np.random.default_rng(5); cand = rr.uniform([-2, -1], [2, 3], (60, 2))
+path = [np.array([-1.5, 2.5])]
+for _ in range(400):
+    path.append(path[-1] - 0.012 * gx(*path[-1]))
+path = np.array(path)[::12]
+fig = make_subplots(rows=1, cols=2, subplot_titles=("Gradient-free: 60 tries, keep the best", f"Gradient-based: follow the slope ({len(path)} steps shown)"), horizontal_spacing=0.06)
+for col in (1, 2):
+    fig.add_trace(go.Contour(x=a1, y=a2, z=np.log10(Jr(A1, A2) + 1e-3), colorscale=[[0, NAVY], [0.5, "#c9cdfd"], [1, "white"]], showscale=False, contours=dict(showlines=False), ncontours=25, hoverinfo="skip"), 1, col)
+best = cand[np.argmin(Jr(cand[:, 0], cand[:, 1]))]
+fig.add_trace(go.Scatter(x=cand[:, 0], y=cand[:, 1], mode="markers", marker=dict(color=TEAL, size=6), showlegend=False), 1, 1)
+fig.add_trace(go.Scatter(x=[best[0]], y=[best[1]], mode="markers", marker=dict(color=PINK, size=13, symbol="star"), showlegend=False), 1, 1)
+fig.add_trace(go.Scatter(x=path[:, 0], y=path[:, 1], mode="lines+markers", line=dict(color=PINK, width=2.5), marker=dict(size=6), showlegend=False), 1, 2)
+for col in (1, 2):
+    fig.add_trace(go.Scatter(x=[1], y=[1], mode="markers", marker=dict(color="white", size=11, symbol="x", line=dict(color=NAVY, width=1)), showlegend=False), 1, col)
+style(fig, None, 225)
+fig.update_xaxes(title=r"$\mu_1$"); fig.update_yaxes(title=r"$\mu_2$", row=1, col=1)
+fig.update_layout(margin=dict(l=50, r=10, t=35, b=45))
+fig.show()
+```
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+State equation (FE residual) $\vect{R}(\vect{u}, \boldsymbol{\mu}) = \vect{0}$, cost $J(\vect{u}(\boldsymbol{\mu}), \boldsymbol{\mu})$.
+
+**Adjoint method**: solve **one** extra linear system for $\boldsymbol{\lambda}$
+$$ \Big(\frac{\partial \vect{R}}{\partial \vect{u}}\Big)^{T} \boldsymbol{\lambda} = \Big(\frac{\partial J}{\partial \vect{u}}\Big)^{T}, \qquad \frac{\mathrm{d}J}{\mathrm{d}\boldsymbol{\mu}} = \frac{\partial J}{\partial \boldsymbol{\mu}} - \boldsymbol{\lambda}^T \frac{\partial \vect{R}}{\partial \boldsymbol{\mu}} $$
+Cost: 1 forward + 1 adjoint solve, independent of $\dim \boldsymbol{\mu}$. Finite differences: $\dim\boldsymbol{\mu} + 1$ forward solves. Automatic differentiation in reverse mode is the discrete adjoint.
+
+</details>
+:::
+
+## Beyond FEMU: other identification methods
+
+| Method | Idea in one line | Strength | Weakness |
+|:------------------|:---------------------------------------------|:------------------|:------------------|
+| **FEMU** | Simulate, compare, update | Any model, any data | Many simulations |
+| **Virtual Fields Method** | Use measured full-field displacements directly in the balance equations | Very fast, no repeated simulations | Needs full-field data, simple laws |
+| **Equilibrium gap / constitutive error** | Find the material for which measured fields are "in equilibrium" | Local maps of properties | Needs good full-field data |
+| **Integrated image-based** | Fit the model **directly to the images** (no separate registration) | Uses all image information | Complex, costly |
+| **Bayesian** | Treat parameters as uncertain quantities | Gives uncertainty | Even more simulations |
+
+: Overview after @avrilOverviewIdentificationMethods2008 {tbl-colwidths="[18,40,21,21]"}
+
+```{python}
+meth = ["Virtual Fields Method", "Equilibrium gap", "FEMU", "Integrated image-based", "Bayesian"]
+lo = np.array([1, 1, 10, 100, 1e4]); hi = np.array([1.5, 10, 1000, 1000, 1e6])
+fig = go.Figure(go.Bar(y=meth, x=np.log10(hi) - np.log10(lo) + 0.06, base=np.log10(lo), orientation="h",
+                       marker_color=[TEAL, TEAL, PINK, PINK, NAVY], text=["≈ 1", "1–10", "10–1000", "100–1000", "10⁴–10⁶"], textposition="outside", hoverinfo="skip"))
+style(fig, None, 230, "Forward simulations per identification (order of magnitude)")
+fig.update_xaxes(tickvals=[0, 1, 2, 3, 4, 5, 6], ticktext=["1", "10", "10²", "10³", "10⁴", "10⁵", "10⁶"], range=[0, 6.9])
+fig.update_layout(margin=dict(l=170, r=20, t=10, b=45), showlegend=False)
+fig.show()
+```
+
+## Our lung example: personalisation from CT images
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+![Tracking the lung motion between two CT scans (image registration)](Figures/Movies/tracking_3D_lung_raw.mp4){height="300" loop="true" autoplay=true}
+
+:::
+
+::: {.column width="50%"}
+
+1. **Register** the images: compute the displacement of every point between expiration and inspiration
+2. **Simulate** breathing with a poro-mechanical lung model [@patteQuasistaticPoromechanicalModel2022]
+3. **Identify** stiffness and pressure parameters (FEMU-type) [@peyrautQuantificationDincertitudesPour2024a;@lavilleComparisonOptimizationParametrizations2023]
+4. Compare **regional stiffness** between fibrotic and healthy regions
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+The bottleneck
+:::
+
+::: {.mybox-body}
+
+* Each identification needs **many** non-linear 3D simulations: **hours to days**
+
+:::
+
+::::
+
+:::
+
+::::
+
+<!-- 
+# 3. Data assimilation {.part-slide}
+
+## From one-shot calibration to continuous monitoring
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+* So far: data **once** → parameters **once**
+* A patient **evolves**: disease progression, treatment, daily rhythm
+* Data arrive **continuously**: monitors, ventilators, glucose sensors, wearables
+* **Data assimilation**: combine, at each instant, the **model prediction** and the **new data** to estimate the current state (and parameters)
+
+::: {.fragment}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Where it comes from
+:::
+
+::: {.mybox-body}
+
+* **Weather forecasting**: every few hours, millions of observations are merged with a physical model of the atmosphere
+* **Navigation**: the Apollo missions already corrected their trajectory this way, combining a model of the flight with new measurements
+
+:::
+
+::::
+
+:::
+
+:::
+
+::: {.column width="55%"}
+
+![](Figures/Course/kalman_cycle.svg){width="100%"}
+
+At each new measurement:
+$$ \underbrace{\hat{\boldsymbol{\mu}}_{k+1}}_{\text{new estimate}} = \underbrace{\hat{\boldsymbol{\mu}}_{k}}_{\text{prediction}} + \underbrace{\matrice{K}_k}_{\text{trust in data}} \big(\underbrace{\vect{y}^{\text{obs}}_{k+1} - \mathcal{M}(\vect{c}_{k+1};\hat{\boldsymbol{\mu}}_k)}_{\text{surprise}}\big) $$
+
+:::
+
+::::
+
+## A digital twin = parameter estimation fed live
+
+:::: {.columns}
+
+::: {.column width="60%"}
+
+* Calibration is done **once**. A digital twin **repeats** it every time new data $\vect{y}_{\text{obs},k}$ arrive (time $t_k$):
+$$
+\begin{aligned}
+&\underbrace{\hat{\boldsymbol{\mu}}_k = \mathcal{A}\big(\hat{\boldsymbol{\mu}}_{k-1},\, \vect{y}_{\text{obs},k}\big)}_{\text{1. update (data assimilation)}} \\[0.3em]
+&\underbrace{\vect{y}_{\text{pred},k+1} = \mathcal{M}\big(\vect{c}_{k+1};\, \hat{\boldsymbol{\mu}}_k\big)}_{\text{2. predict (simulation)}} \\[0.3em]
+&\underbrace{\vect{c}_{k+1} = \mathcal{D}\big(\vect{y}_{\text{pred},k+1}\big)}_{\text{3. decide (clinician or controller)}}
+\end{aligned}
+$$
+* Each loop needs the model to run **faster than the data arrive**
+  * every 5 min (glucose), every breath (ventilator), every visit (fibrosis follow-up)
+
+:::
+
+::: {.column width="40%"}
+
+| | Calibration | Digital twin |
+|:--------------|:--------:|:--------:|
+| Data | once | continuous |
+| Parameters | fixed | **evolve** with the patient |
+| Uncertainty | at one time | **tracked** over time |
+| Decision | offline | **in the loop** |
+| Speed needed | hours OK | **real time** |
+
+: {tbl-colwidths="[34,33,33]"}
+
+* Dedicated algorithms exist for the update step $\mathcal{A}$; what matters here is the **loop**, not the algorithm
+
+:::
+
+::::
+
+```{python}
+tk = np.arange(0, 48, 0.5)                                    # hours
+mu_true = 1.0 + 0.35 * np.tanh((tk - 20) / 5)                 # e.g. insulin sensitivity drifting
+yk = mu_true + np.random.default_rng(7).normal(0, 0.15, tk.size)
+m, Pv, Q, Rn = 0.8, 0.3 ** 2, 0.03 ** 2, 0.15 ** 2
+me, sd = [], []
+for y in yk:                                                  # scalar Kalman filter: predict, then update
+    Pv += Q; Kg = Pv / (Pv + Rn); m += Kg * (y - m); Pv *= (1 - Kg)
+    me.append(m); sd.append(np.sqrt(Pv))
+me, sd = np.array(me), np.array(sd)
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=np.r_[tk, tk[::-1]], y=np.r_[me + 2 * sd, (me - 2 * sd)[::-1]], fill="toself", fillcolor="rgba(218,59,247,0.15)", line=dict(width=0), name="twin: ± 2 standard deviations"))
+fig.add_trace(go.Scatter(x=tk, y=yk, mode="markers", marker=dict(color=GREY, size=4), name="noisy data"))
+fig.add_trace(go.Scatter(x=tk, y=mu_true, line=dict(color=NAVY, dash="dot", width=2), name="true parameter"))
+fig.add_trace(go.Scatter(x=tk, y=me, line=dict(color=PINK, width=3), name="twin estimate"))
+style(fig, None, 220, "Time (h)", r"$\hat{\mu}_k$", legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", font=dict(size=12)))
+fig.update_layout(margin=dict(l=55, r=10, t=35, b=45))
+fig.show()
+```
+
+# 4. 0D digital twins {.part-slide} -->
+# 3. 0D digital twins {.part-slide}
+
+## Not everything needs 3D: lumped-parameter (0D) models
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* Replace the organ by a few **compartments**, each described by **global** quantities (pressure, volume, flow, concentration)
+* No space, only **time** → "0D"
+
+:::
+
+::: {.column width="50%"}
+
+* A handful of **parameters**, each with a **physiological meaning**
+* Solved in **microseconds**
+
+:::
+
+::::
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+The hydraulic–electrical analogy
+:::
+
+::: {.mybox-body}
+
+| Physiology | Electrical circuit |
+|:------------------|:------------------|
+| Pressure | Voltage |
+| Flow | Current |
+| Vascular / airway **resistance** | Resistor |
+| **Compliance** (vessel, lung) | Capacitor |
+| Blood / air **inertia** | Inductor |
+| Valves | Diodes |
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+0D vs 3D
+:::
+
+::: {.mybox-body}
+
+| | 0D | 3D (FEM (finite element method)) |
+|:------------|:------------:|:------------:|
+| Unknowns | 1–100 | 10⁵–10⁸ |
+| Time per run | µs–ms | min–days |
+| Spatial detail | none | full |
+| Real time | [yes]{.positive} | [no]{.important} |
+| Identifiable | often | hard |
+| Regional disease | [no]{.important} | [yes]{.positive} |
+
+:::
+
+::::
+
+:::
+
+::::
+
+::: {style="text-align: center;"}
+**Choose the simplest model that answers the clinical question**
+:::
+
+## The Windkessel model of the arteries
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+![](Figures/Course/windkessel.svg){width="100%"}
+
+* Proposed by Otto Frank (1899) [@westerhofArterialWindkessel2009]
+* The aorta acts as an **elastic reservoir** ($C$), the small vessels as a **resistance** ($R$)
+* Explains why pressure **does not drop to zero** in diastole
+* **Stiffer arteries** (lower $C$, ageing) → higher **pulse pressure**: isolated systolic hypertension
+* **Move the slider** to change arterial compliance
+
+:::
+
+::: {.column width="55%"}
+
+```{python}
+dt = 1e-3
+T = 0.8
+tw = np.arange(0, 4 * T, dt)
+SV = 70.0
+def Qin(s):
+    ph = s % T
+    return np.where(ph < 0.3, SV * np.pi / (2 * 0.3) * np.sin(np.pi * ph / 0.3), 0.0)
+Rp, Zc = 1.0, 0.05
+Cs = [2.0, 1.5, 1.0, 0.7, 0.5]
+fig = go.Figure()
+for C in Cs:
+    P = np.zeros_like(tw); P[0] = 80.0
+    for k in range(tw.size - 1):
+        q = Qin(tw[k])
+        P[k + 1] = P[k] + dt * (q - P[k] / Rp) / C
+    Pa = P + Zc * Qin(tw)
+    m = tw >= 2 * T
+    fig.add_trace(go.Scatter(x=tw[m] - 2 * T, y=Pa[m], line=dict(color=PINK, width=3),
+                             name=f"C = {C} mL/mmHg → {Pa[m].max():.0f}/{Pa[m].min():.0f} mmHg"))
+style(fig, 600, 430, "Time (s)", "Aortic pressure (mmHg)")
+fig.update_yaxes(range=[40, 190])
+add_slider(fig, ["young, compliant", "", "", "", "old, stiff"], 1, prefix="Arteries: ", active=1)
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Two-element: $\; C\,\dfrac{\mathrm{d}P}{\mathrm{d}t} + \dfrac{P}{R} = Q(t)$
+
+Three-element (used in the demo): characteristic impedance $Z_c$ in series,
+$$ P_{\text{ao}}(t) = Z_c\, Q(t) + P_c(t), \qquad C\,\frac{\mathrm{d}P_c}{\mathrm{d}t} + \frac{P_c}{R} = Q(t) $$
+Inflow: half-sine ejection of stroke volume $SV$ over $0.3$ s, period $T = 0.8$ s. Mean pressure $\bar P \approx R\,\bar Q$ (independent of $C$); pulse pressure grows as $C$ decreases.
+
+</details>
+:::
+
+## 0D–1D models of the circulation
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+![](Figures/Course/circulation_0d1d.svg){width="100%"}
+
+* **1D**: each artery is a tube where pressure and flow **waves travel**; **0D**: heart, organ beds, veins [@formaggiaOnedimensionalModelsBlood2003]
+* The whole circulation in **seconds**, e.g. high-order 1D solvers coupled to 0D boundary conditions [@amlaniHighorderSpacetimeFourier2025]
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Uses as a digital twin
+:::
+
+::: {.mybox-body}
+
+* **Central aortic pressure** or **arterial stiffness** from a cuff or a wrist signal
+* Haemodynamic monitoring in **ICU** (intensive care unit) and **anaesthesia**
+* **Surgical planning** in congenital heart disease
+* **Boundary conditions** for 3D models (FFR-CT uses 0D models of the downstream vessels)
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Personalisation
+:::
+
+::: {.mybox-body}
+
+* Fitted to **routine** data: cuff pressure, heart rate, echo, cardiac output; **tracked** over time
+* Limit: no **regional** information (where is the stenosis?)
+
+:::
+
+::::
+
+:::
+
+::::
+
+## The ventilated patient: a 0D twin at the bedside
+
+:::: {.columns}
+
+::: {.column width="40%"}
+
+* **Equation of motion** of the respiratory system:
+$$ P_{aw} = R\,\dot V + \frac{V}{C} + \text{PEEP} $$
+  * $P_{aw}$: airway pressure, $\dot V$: flow, $V$: volume, PEEP: positive end-expiratory pressure
+* Every breath gives pressure, flow and volume curves → **fit $R$ and $C$** (least squares)
+* Repeated breath after breath: **tracks the patient's lung**
+* Here, 2 hours of ventilation, one breath analysed per minute:
+  * **suctioning** at 40 min disconnects the circuit: the lung **derecruits**, $C$ falls
+  * a **recruitment manoeuvre** at 80 min reopens it: $C$ recovers
+  * the estimate follows both events despite the noise
+
+:::
+
+::: {.column width="60%"}
+
+```{python}
+nb = 120
+tm = np.arange(nb)                                       # min
+Ctrue = np.where(tm < 40, 45.0, np.where(tm < 80, 31.0 - 0.05 * (tm - 40), 42.0)) / 1000  # L/cmH2O
+Rtrue = 12.0  # cmH2O/(L/s)
+tb = np.linspace(0, 3, 300)
+Cest, Rest = [], []
+for b in range(nb):
+    flow = np.where(tb < 1.0, 0.5, -0.5 * np.exp(-(tb - 1.0) / (Rtrue * Ctrue[b])) * 1.2)  # L/s
+    vol = np.cumsum(flow) * (tb[1] - tb[0])
+    paw = Rtrue * flow + vol / Ctrue[b] + 5 + rng.normal(0, 0.8, tb.size)
+    A = np.stack([flow, vol, np.ones_like(tb)], axis=1)
+    coef = np.linalg.lstsq(A, paw, rcond=None)[0]
+    Rest.append(coef[0]); Cest.append(1 / coef[1])
+fig = make_subplots(rows=1, cols=1)
+fig.add_trace(go.Scatter(x=tm, y=1000 * Ctrue, line=dict(color=NAVY, dash="dot", width=2, shape="hv"), name="True compliance"))
+fig.add_trace(go.Scatter(x=tm, y=1000 * np.array(Cest), mode="markers", marker=dict(color=PINK, size=6), name="Estimated, one breath per minute"))
+style(fig, 640, 420, "Time (min)", "Compliance (mL/cmH₂O)")
+for x0, lab in ((40, "suctioning:<br>derecruitment"), (80, "recruitment<br>manoeuvre")):
+    fig.add_vline(x=x0, line=dict(color=GREY, dash="dash", width=1.5))
+    fig.add_annotation(x=x0, y=49, text=lab, showarrow=False, xanchor="left", xshift=6, font=dict(color=GREY, size=13), align="left")
+fig.update_yaxes(range=[24, 52])
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Per breath, samples $i = 1\dots n$ of airway pressure, flow, volume; linear least squares:
+$$ (\hat R, \widehat{1/C}, \widehat{\text{PEEP}}) = \argmin \sum_i \Big(P_{aw,i} - R\,\dot V_i - \frac{V_i}{C} - \text{PEEP}\Big)^2 = (\matrice{A}^T\matrice{A})^{-1}\matrice{A}^T\vect{P}, \quad \matrice{A} = [\dot{\vect{V}}\;\; \vect{V}\;\; \vect{1}] $$
+Recursive least squares (with forgetting factor) or a recursive filter on $\vect{\theta} = (R, 1/C)$ gives the same tracking continuously.
+
+</details>
+:::
+
+## Diabetes: glucose–insulin models
+
+:::: {.columns}
+
+::: {.column width="40%"}
+
+* **Minimal model** [@bergmanQuantitativeEstimationInsulin1979]: 2 compartments (glucose, insulin action), 3–4 parameters
+  * gives a clinical index: **insulin sensitivity**
+* Larger models (UVA (University of Virginia)/Padova) describe meals, absorption, endogenous production [@dallamanMealSimulationModel2007]
+* **Move the slider**: same meal, same insulin, different **insulin sensitivity**
+
+$$
+\begin{aligned}
+\dot G &= -(p_1 + X)\,G + p_1 G_b + \underbrace{R_a(t)}_{\text{meal}} \\
+\dot X &= -p_2\,X + p_3\,\underbrace{(I - I_b)}_{\text{insulin above basal}}
+\end{aligned}
+$$
+$G$: glucose (mg/dL), $X$: insulin action (1/min), insulin sensitivity $S_I = p_3/p_2$
+
+:::
+
+::: {.column width="60%"}
+
+```{python}
+dtg = 1.0
+tg = np.arange(0, 361, dtg)
+def bergman(p3):
+    p1, p2, Gb, Ib = 0.03, 0.02, 90.0, 10.0
+    G = np.zeros_like(tg); X = np.zeros_like(tg); G[0] = Gb
+    I = Ib + 50 * np.exp(-((tg - 45) / 25) ** 2 / 2)
+    Ra = 4.0 * (tg / 40) * np.exp(1 - tg / 40)
+    for k in range(tg.size - 1):
+        G[k + 1] = G[k] + dtg * (-(p1 + X[k]) * G[k] + p1 * Gb + Ra[k])
+        X[k + 1] = X[k] + dtg * (-p2 * X[k] + p3 * (I[k] - Ib))
+    return G
+sens = [2e-5, 1.2e-5, 7e-6, 4e-6, 2e-6]
+labs = ["high", "", "normal", "", "low (insulin resistance)"]
+fig = go.Figure()
+fig.add_hrect(y0=70, y1=180, fillcolor="rgba(67,176,42,0.10)", line_width=0)
+for s in sens:
+    fig.add_trace(go.Scatter(x=tg, y=bergman(s), line=dict(color=PINK, width=3), name="Blood glucose"))
+style(fig, 620, 420, "Time after meal (min)", "Glucose (mg/dL)")
+fig.update_yaxes(range=[60, 220])
+add_slider(fig, labs, 1, prefix="Insulin sensitivity: ", active=2)
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+**Bergman minimal model** (glucose $G$, remote insulin action $X$, plasma insulin $I$):
+$$ \frac{\mathrm{d}G}{\mathrm{d}t} = -\big(p_1 + X\big)G + p_1 G_b + \frac{R_a(t)}{V_G}, \qquad \frac{\mathrm{d}X}{\mathrm{d}t} = -p_2 X + p_3\big(I(t) - I_b\big) $$
+Glucose effectiveness $S_G = p_1$, **insulin sensitivity** $S_I = p_3/p_2$ (the slider). Demo: $p_1 = 0.03$, $p_2 = 0.02\ \text{min}^{-1}$, meal appearance $R_a(t)/V_G \propto t\,e^{-t/40}$.
+
+</details>
+:::
+
+## The artificial pancreas: a closed-loop digital twin
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* **Continuous glucose monitor** (every 5 min) + **insulin pump** + **algorithm**
+* The algorithm contains a **model of the patient** [@hovorkaNonlinearModelPredictive2004]:
+  1. **Assimilate**: update the patient's state and parameters from the sensor
+  2. **Predict**: glucose over the next hours for several insulin doses
+  3. **Decide**: choose the dose that keeps glucose in range (model predictive control)
+* Commercial **hybrid closed-loop** systems are increasingly used in type 1 diabetes
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Same idea elsewhere
+:::
+
+::: {.mybox-body}
+
+* **Target-controlled infusion** in anaesthesia (compartmental pharmacokinetic models)
+* **Model-informed precision dosing** (e.g. antibiotics): Bayesian update from drug levels
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Why it is a true digital twin
+:::
+
+::: {.mybox-body}
+
+* **Personalised** model, **updated continuously**, **acts** on the patient
+* Developed and tested ***in silico***: the UVA/Padova simulator was accepted by the FDA (2008) to replace animal trials for such algorithms [@kovatchevSilicoPreclinicalTrials2009]
+* The patient keeps control (meal announcements, safety limits)
+
+:::
+
+::::
+
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+**Model predictive control** at each sensor sample $k$: with the assimilated parameters (and state) $\hat{\boldsymbol{\mu}}_k$, choose the future insulin doses $c_k,\dots,c_{k+N-1}$
+$$ \min_{c_k,\dots,c_{k+N-1}} \sum_{j=1}^{N} \big(\hat G_{k+j} - G_{\text{target}}\big)^2 + \gamma \sum_{j=0}^{N-1} c_{k+j}^2 \quad \text{with } \hat G = \mathcal{M}(\vect{c};\hat{\boldsymbol{\mu}}_k),\; 0 \le c \le c_{\max},\; \hat G \ge G_{\text{hypo}} $$
+Apply only $c_k$, then repeat at $k+1$ (receding horizon).
+
+</details>
+:::
+
+## Why 0D twins work, and why 3D twins are harder
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+0D twins
+:::
+
+::: {.mybox-body}
+
+:::{.green-bullets}
+
+* Microsecond simulations → **millions** of runs are affordable
+* Repeated parameter estimation, Bayesian inference, control: **all in real time**
+* Already **in clinical use**
+
+:::
+
+:::{.red-bullets}
+
+* No spatial information: **where** is the disease?
+
+:::
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+3D twins
+:::
+
+::: {.mybox-body}
+
+:::{.green-bullets}
+
+* Regional information: stiffness **maps**, stress **concentrations**, local flow
+
+:::
+
+:::{.red-bullets}
+
+* Each simulation: **minutes to days**
+* Inverse problem / data assimilation: **hundreds to millions** of simulations
+* → **not compatible with clinical time**
+
+:::
+
+:::
+
+::::
+
+:::
+
+::::
+
+::: {.fragment}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+The question for Parts 3 and 4
+:::
+
+::: {.mybox-body}
+
+* Can we make a 3D model **as fast as a 0D model**, without losing what makes it valuable?
+
+:::
+
+::::
+
+:::
+
+## Summary of Part 2
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Take-home messages
+:::
+
+::: {.mybox-body}
+
+* **Personalisation** = solving an **inverse problem**: from observations back to parameters
+* Inverse problems are often **ill-posed**: check **identifiability**, add **prior knowledge**
+* **FEMU**: iterate simulate–compare–update; general but **costly**
+* **Data assimilation** (repeated parameter estimation) follows the patient **in time**
+* **0D twins** (circulation, ventilation, diabetes, dosing) already work **in real time**; **3D twins are limited by computing time**
+
+:::
+
+::::
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Discussion
+:::
+
+::: {.mybox-body}
+
+* Which **0D model** do you already use without calling it a model?
+* Think of a parameter you would like to know for your patients: is it **identifiable** from the data you have?
+* When would you **override** an artificial pancreas or a ventilator algorithm?
+
+:::
+
+::::
+
+* **Next**: making simulations fast → **Part 3**
+
+:::
+
+::::

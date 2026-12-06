@@ -1,0 +1,29 @@
+---
+title: "Digital Twins for Medicine"
+subtitle: "MECENCLI · An introduction for clinicians · Full course (all parts)"
+date: today
+author:
+    - name: Alexandre Daby-Seesaram <sup><span style="color:#a6ce39ff">[{{< iconify fa-brands:orcid >}}](https://orcid.org/0000-0002-2374-0971)</span></sup>
+      affiliations:
+        - ref: ensta
+affiliations:
+- id: ensta
+  name: LMI, ENSTA, IP Paris, France
+---
+
+{{< include _parts/intro.qmd >}}
+
+{{< include _parts/part1.qmd >}}
+
+{{< include _parts/part2.qmd >}}
+
+{{< include _parts/part3.qmd >}}
+
+{{< include _parts/part4.qmd >}}
+
+{{< include _parts/glossary.qmd >}}
+
+## References {.scrollable}
+
+::: {#refs}
+:::

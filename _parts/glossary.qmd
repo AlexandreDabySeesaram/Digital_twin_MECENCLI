@@ -1,0 +1,56 @@
+## Acronyms used in this course
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+| Acronym | Meaning |
+|:--|:--|
+| **0D / 1D / 3D** | models with no space dimension (compartments), along vessels, full 3D geometry |
+| **AI** | artificial intelligence |
+| **ARDS** | acute respiratory distress syndrome |
+| **ASME V&V 40** | American Society of Mechanical Engineers standard on verification and validation of medical-device models |
+| **CGM** | continuous glucose monitor |
+| **CT** | computed tomography |
+| **CSV** | comma-separated values (simple table file) |
+| **DICOM** | standard medical image format |
+| **ECG** | electrocardiogram |
+| **EMA** | European Medicines Agency |
+| **FDA** | US Food and Drug Administration |
+| **FE / FEM** | finite element / finite element method |
+| **FEMU** | Finite Element Model Updating |
+| **FFR / FFR-CT** | fractional flow reserve / computed from coronary CT |
+| **FRC** | functional residual capacity |
+| **GPU** | graphics processing unit |
+| **GDPR** | General Data Protection Regulation (EU) |
+| **ICU** | intensive care unit |
+
+: {tbl-colwidths="[28,72]"}
+
+:::
+
+::: {.column width="50%"}
+
+| Acronym | Meaning |
+|:--|:--|
+| **MAP** | maximum a posteriori (most probable parameters) |
+| **MCMC** | Markov chain Monte Carlo |
+| **MRI** | magnetic resonance imaging |
+| **NASEM** | US National Academies of Sciences, Engineering, and Medicine |
+| **NeuROM** | Neural Reduced-Order Model (our open-source code) |
+| **NN / NN-PGD** | neural network / neural-network PGD |
+| **PDE** | partial differential equation |
+| **PEEP** | positive end-expiratory pressure |
+| **PGD** | Proper Generalised Decomposition |
+| **PINN** | physics-informed neural network |
+| **POD** | Proper Orthogonal Decomposition |
+| **ROM** | reduced-order model |
+| **SVD** | singular value decomposition |
+| **TAVI** | transcatheter aortic valve implantation |
+| **VVUQ** | verification, validation and uncertainty quantification |
+
+: {tbl-colwidths="[28,72]"}
+
+:::
+
+::::

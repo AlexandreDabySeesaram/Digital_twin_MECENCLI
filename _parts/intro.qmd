@@ -1,0 +1,248 @@
+## Digital twins: in the news and in national reports
+
+```{=html}
+<div class="press-grid">
+<figure class="press"><a href="https://news.harvard.edu/gazette/story/2025/12/your-digital-twin-might-save-your-life" target="_blank"><img src="Figures/Press/harvard_gazette_2025.jpg"></a>
+<figcaption><b>Harvard Gazette</b>, Dec. 2025: "Your digital twin might save your life"</figcaption></figure>
+<figure class="press"><a href="https://medicine.stanford.edu/news/stories/2025/06/medical-digital-twins.html" target="_blank"><img src="Figures/Press/stanford_medicine_2025.jpg"></a>
+<figcaption><b>Stanford Medicine</b>, June 2025: "The Virtual You"</figcaption></figure>
+<figure class="press"><a href="https://www.info.gouv.fr/actualite/la-revolution-des-jumeaux-numeriques-pour-diagnostiquer-et-soigner-autrement" target="_blank"><img src="Figures/Press/info_gouv_fr.jpg" style="object-fit:contain;background:#fff"></a>
+<figcaption><b>info.gouv.fr</b> (French government): "La révolution des jumeaux numériques pour diagnostiquer et soigner autrement"</figcaption></figure>
+<figure class="press wide"><a href="https://nap.nationalacademies.org/catalog/26894" target="_blank"><img src="Figures/Press/nasem_report_2024.jpg"></a>
+<figcaption><b>US National Academies</b> (NASEM), consensus study report, 2024</figcaption></figure>
+<figure class="press wide"><a href="https://www.lesechos.fr/idees-debats/editos-analyses/jumeaux-numeriques-la-modelisation-dorganes-espoir-de-la-medecine-2110146" target="_blank"><img src="Figures/Press/les_echos_2024.jpg" style="object-fit:contain;background:#fff"></a>
+<figcaption><b>Les Echos</b>, July 2024: "Jumeaux numériques : la modélisation d'organes, espoir de la médecine" (Martin Genet, lung digital twins)</figcaption></figure>
+</div>
+```
+
+## Digital twins: a hot topic
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* Since about 2017 the term **"digital twin"** has spread from aerospace and industry to **cities, climate, and medicine**
+  * in the general press, in industry white papers, in funding calls
+* The **US National Academies** (NASEM) dedicated a consensus study to it [@nasemDigitalTwins2024]
+  * and a workshop on **biomedical** digital twins [@nasemOpportunitiesChallengesDigital2023]
+* The European Commission funds a **Virtual Human Twin** roadmap; regulators (the US Food and Drug Administration, FDA, and the European Medicines Agency, EMA) now discuss **in silico evidence** [@vicecontiSilicoTrialsVerification2021]
+* High-profile papers in cardiology and computational science [@corral-aceroDigitalTwinEnable2020;@niedererScalingDigitalTwins2021]
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Why be careful
+:::
+
+::: {.mybox-body}
+
+* The term is also a **marketing buzzword**: many products called "digital twins" are simple models, dashboards or AI (artificial intelligence) predictors
+
+:::
+
+::::
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+NASEM report (2024): key messages
+:::
+
+::: {.mybox-body}
+
+* A digital twin is more than a simulation: it is **updated with data** from its physical twin and **informs decisions**
+* The **bidirectional** link (data → model → decision → patient) is central
+* **Verification, validation and uncertainty quantification** are essential
+* Biomedical twins are **promising but immature**: data, validation and ethics are open problems
+
+:::
+
+::::
+
+
+:::
+
+::::
+
+## Many definitions
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* **NASA (2012)**: *"an integrated multiphysics, multiscale, probabilistic simulation of an as-built vehicle or system that uses the best available physical models, sensor updates, fleet history, etc., to mirror the life of its corresponding flying twin"* [@glaessgenDigitalTwinParadigm2012]
+* **Grieves (2002/2017)**: a physical product, its virtual counterpart, and the **data connections** between them [@grievesDigitalTwinMitigating2017]
+* **Manufacturing (2018)**: model vs shadow vs twin, according to how **automatic** the data flows are [@kritzingerDigitalTwinManufacturing2018]
+
+:::
+
+::: {.column width="50%"}
+
+* **NASEM (2024)**: *"a set of virtual information constructs that mimics the structure, context, and behavior of a natural, engineered, or social system [...], is dynamically updated with data from its physical twin, has a predictive capability, and informs decisions that realize value"* [@nasemDigitalTwins2024]
+* **Cardiology (2020)**: a mechanistic + statistical model of **one patient**, updated along their care pathway [@corral-aceroDigitalTwinEnable2020]
+* **Hybrid twins (2020)**: physics-based model + data-driven **correction** of its errors [@chinestaVirtualDigitalHybrid2020]
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+What they all share (our working definition)
+:::
+
+::: {.mybox-body}
+
+* A **model** of a **specific** system + **data** from that system that **keep updating** the model + **predictions** that **support decisions**. Everything else (3D or 0D, physics or AI) varies.
+
+:::
+
+::::
+
+## Welcome
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+![A diseased lung breathing (CT images)](Figures/Movies/lung-im.mp4){height="260" loop="true" autoplay=true}
+
+:::
+
+::: {.column width="50%"}
+
+![Its digital twin, built from the images](Figures/Movies/Lungs_digital_twin.mp4){height="260" loop="true" autoplay=true}
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header}
+The question behind this course
+:::
+
+::: {.mybox-body}
+
+* Can we build a **virtual copy of a given patient's organ** that
+
+  * behaves like the real one,
+  * is **updated** with that patient's data,
+  * and answers **"what if?"** questions **fast enough** to help a clinical decision?
+
+* That is what engineers call a **digital twin**. This course explains how it is built, what it can do, and where its limits are.
+
+:::
+
+::::
+
+## About me
+
+![](Figures/CV.svg){height="85%" fig-align="center"}
+
+* Computational mechanics → reduced-order modelling → **lung biomechanics** and **patient-specific digital twins**
+
+## What you will (and will not) get from this course
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+You will
+:::
+
+::: {.mybox-body}
+
+:::{.green-bullets}
+
+* Understand **what a simulation is** and where it comes from
+* Know the vocabulary: *mesh, finite elements, parameters, inverse problem, data assimilation, surrogate, reduced-order model, neural network, PINN (physics-informed neural network)*
+* See **how a model is personalised** to a patient
+* See **why speed matters** and how it is obtained
+* Be able to ask **the right critical questions** about a "digital twin" product or paper
+
+:::
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+You will not
+:::
+
+::: {.mybox-body}
+
+:::{.red-bullets}
+
+* Write code or solve equations by hand
+* Need any mathematics beyond "a weighted sum"
+* Become a mechanical engineer in 5 hours
+
+:::
+
+:::
+
+::::
+
+:::
+
+::::
+
+## Course map
+
+![](Figures/Course/course_map.svg){.nostretch width="85%" fig-align="center"}
+
+* A digital twin needs **three ingredients**: a **model** of the organ, a way to **personalise** it with patient data, and enough **speed** to do this in clinical time.
+
+## Schedule (5 hours)
+
+| | Part | Duration | Key question |
+|:--:|:-------------------------------|:--:|:--------------------------------------------------|
+| 1 | [**Simulation: from engineering to medicine**](1_simulation.qmd) | 1h15 | What is a simulation, and how does the finite element method work? |
+| 2 | [**Personalisation: inverse problems and data assimilation**](2_inverse_problems.qmd) | 1h30 | How do we make a model *this patient's* model, and keep it up to date? |
+| 3 | [**Going fast: surrogate models**](3_surrogates.qmd) | 1h00 | How can a model answer in seconds instead of hours? |
+| 4 | [**Neural networks, black boxes and hybrid models**](4_neural_hybrid.qmd) | 1h15 | What can AI bring, what should we fear, and how do we keep models interpretable? |
+
+: {tbl-colwidths="[4,40,10,46]"}
+
+## A running example: the lung
+
+![](Figures/Course/dt_pipeline.svg){.nostretch width="78%" fig-align="center"}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* Throughout the course we follow **one clinical story**:
+  * A patient with lung disease (e.g. **fibrosis**) has a CT (computed tomography) scan at inspiration and expiration.
+  * We want to estimate the **stiffness of their lung tissue**, region by region, to support diagnosis and follow-up.
+
+:::
+
+::: {.column width="50%"}
+
+* At each step we ask:
+  1. **Model**: how does a lung deform under pressure? *(Part 1)*
+  2. **Personalisation**: which stiffness explains *these* images? *(Part 2)*
+  3. **Speed**: can we answer during the consultation? *(Parts 3 and 4)*
+* Other examples along the way: **heart and arteries**, **diabetes**, **mechanical ventilation**.
+
+:::
+
+::::

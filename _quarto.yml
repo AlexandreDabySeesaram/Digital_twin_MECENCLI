@@ -1,0 +1,101 @@
+################################################################################
+###  MECENCLI - Digital twins for medicine (introductory course, 6 h)        ###
+###  Built on the ENSTA / IP Paris Quarto reveal.js template                  ###
+################################################################################
+
+project:
+  type: website
+  output-dir: docs
+  resources:
+    - "Resources"
+    - "Figures/Press"
+  render:
+    - index.qmd
+    - 1_simulation.qmd
+    - 2_inverse_problems.qmd
+    - 3_surrogates.qmd
+    - 4_neural_hybrid.qmd
+    - course_full.qmd
+
+format:
+  revealjs:
+    include-in-header:
+      - text: |
+          <script>
+            window.PlotlyConfig = {MathJaxConfig: 'local'};
+          </script>
+    include-after-body:
+      - text: |
+          <script>
+            // Resize Plotly figures to the width of their column when a slide is shown
+            (function () {
+              function fit(slide) {
+                if (!slide || !window.Plotly) return;
+                slide.querySelectorAll('.js-plotly-plot').forEach(function (d) {
+                  try { Plotly.Plots.resize(d); } catch (e) {}
+                });
+              }
+              function hook() {
+                if (!window.Reveal || !Reveal.on) { return setTimeout(hook, 200); }
+                Reveal.on('ready', function (e) { fit(e.currentSlide); });
+                Reveal.on('slidechanged', function (e) { fit(e.currentSlide); });
+                Reveal.on('resize', function () { fit(Reveal.getCurrentSlide()); });
+                if (Reveal.isReady && Reveal.isReady()) fit(Reveal.getCurrentSlide());
+              }
+              hook();
+            })();
+          </script>
+          <script>
+            // Hover any acronym to see its meaning (dotted underline); list built from _parts/glossary.qmd
+            (function () {
+              var D = {"AI": "artificial intelligence", "ARDS": "acute respiratory distress syndrome", "CGM": "continuous glucose monitor", "CT": "computed tomography", "ECG": "electrocardiogram", "EMA": "European Medicines Agency", "FDA": "US Food and Drug Administration", "FE": "finite element", "FEM": "finite element method", "FEMU": "Finite Element Model Updating", "FFR": "fractional flow reserve", "FFR-CT": "fractional flow reserve computed from coronary CT", "FRC": "functional residual capacity", "GPU": "graphics processing unit", "ICU": "intensive care unit", "MAP": "maximum a posteriori (most probable parameters)", "MCMC": "Markov chain Monte Carlo", "MRI": "magnetic resonance imaging", "NASEM": "US National Academies of Sciences, Engineering, and Medicine", "NeuROM": "Neural Reduced-Order Model (our open-source code)", "NN": "neural network", "NN-PGD": "neural-network PGD", "PDE": "partial differential equation", "PEEP": "positive end-expiratory pressure", "PGD": "Proper Generalised Decomposition", "PINN": "physics-informed neural network", "POD": "Proper Orthogonal Decomposition", "ROM": "reduced-order model", "SVD": "singular value decomposition", "TAVI": "transcatheter aortic valve implantation", "VVUQ": "verification, validation and uncertainty quantification", "ASME": "American Society of Mechanical Engineers", "PINNs": "physics-informed neural networks", "GPUs": "graphics processing units", "ROMs": "reduced-order models", "PDEs": "partial differential equations", "MR": "magnetic resonance", "EU": "European Union", "UVA": "University of Virginia", "EIM": "empirical interpolation method", "DEIM": "discrete empirical interpolation method", "BFGS": "Broyden–Fletcher–Goldfarb–Shanno quasi-Newton method", "NASA": "US space agency", "NASTRAN": "NASA Structural Analysis program", "VICTRE": "Virtual Imaging Clinical Trial for Regulatory Evaluation", "TCI": "target-controlled infusion", "GDPR": "General Data Protection Regulation (EU)", "DICOM": "Digital Imaging and Communications in Medicine (standard image format)", "NIfTI": "Neuroimaging Informatics Technology Initiative (image format)", "CSV": "comma-separated values (simple table file)"};
+              var re = new RegExp('(^|[^A-Za-z0-9-])(' + Object.keys(D).sort(function(a,b){return b.length-a.length;}).map(function(k){return k.replace(/[-/\\^$*+?.()|[\]{}]/g,'\\$&');}).join('|') + ')(?![A-Za-z0-9-])', 'g');
+              function walk(node) {
+                if (node.nodeType === 3) {
+                  var t = node.nodeValue; if (!re.test(t)) return; re.lastIndex = 0;
+                  var frag = document.createDocumentFragment(), last = 0, m;
+                  while ((m = re.exec(t))) {
+                    var start = m.index + m[1].length;
+                    frag.appendChild(document.createTextNode(t.slice(last, start)));
+                    var ab = document.createElement('abbr'); ab.title = D[m[2]]; ab.textContent = m[2]; ab.className = 'acr';
+                    frag.appendChild(ab); last = start + m[2].length;
+                  }
+                  frag.appendChild(document.createTextNode(t.slice(last)));
+                  node.parentNode.replaceChild(frag, node); return;
+                }
+                if (node.nodeType !== 1) return;
+                var tag = node.tagName;
+                if (/^(SCRIPT|STYLE|CODE|PRE|ABBR|SVG|MJX-CONTAINER|TEXTAREA|A|H1)$/i.test(tag) || node.closest('.js-plotly-plot, .title-slide, mjx-container, .math, .MathJax')) return;
+                Array.prototype.slice.call(node.childNodes).forEach(walk);
+              }
+              function go() { document.querySelectorAll('.reveal .slides section').forEach(function (s) { if (!s.querySelector('section')) walk(s); }); }
+              if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
+            })();
+          </script>
+    self-contained-math: true
+    html-math-method: mathjax
+    css:
+      - Template/ENSTA.css
+      - Template/course.css
+    smaller: true
+    slide-number: c/t
+    show-slide-number: all
+    theme: Template/ENSTA_template.scss
+    logo: Template/E4H_ENSTA.svg
+    date-format: long
+    title-slide-attributes:
+      data-background-image: "Template/BG.svg"
+    progress: true
+    touch: true
+    controls: true
+    chalkboard: false
+    menu:
+      side: left
+
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+  freeze: auto
+bibliography: references.bib
+csl: Template/apa.csl

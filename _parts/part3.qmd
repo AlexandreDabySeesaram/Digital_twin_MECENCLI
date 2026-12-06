@@ -1,0 +1,1058 @@
+# Part 3 · Going fast: surrogate models {.part-slide}
+
++--------------------------------------------------------------+
+|  1. **The new requirement: a fast forward problem**          |
++--------------------------------------------------------------+
+|  2. **Surrogate models and the offline/online idea**         |
++--------------------------------------------------------------+
+|  3. **Kriging: learning a response from a few simulations**  |
++--------------------------------------------------------------+
+|  4. **Reduced-order models: POD and PGD**                    |
++--------------------------------------------------------------+
+
+{{< include Template/course_macros.qmd >}}
+
+```{python}
+import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from course_style import *
+rng = np.random.default_rng(7)
+```
+
+# 1. The new requirement {.part-slide}
+
+## Back to the finite element model
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* Part 1: a FE (finite element) simulation of an organ takes **minutes to days**
+* Part 2: personalising it needs the **forward problem** to be solved **many times**
+
+| Strategy | Number of simulations |
+|:------------------------|:--------------:|
+| FEMU (optimisation) | 10 – 1 000 |
+| Continuous monitoring (data assimilation) | 100 **per time step** |
+| Bayesian uncertainty (MCMC: Markov chain Monte Carlo) | 10⁴ – 10⁶ |
+| Real-time control / monitoring | continuous |
+
+:::
+
+::: {.column width="50%"}
+
+```{python}
+strategies = ["FEMU<br>(200 runs)", "Monitoring 1 h<br>(6 000 runs)", "Bayesian MCMC<br>(100 000 runs)"]
+nsim = np.array([200, 100 * 60, 1e5])
+costs = [(3600, RED, "1 h per run (3D FEM)"), (1.0, ORANGE, "1 s per run"), (1e-3, GREEN, "1 ms per run (surrogate)")]
+fig = go.Figure()
+fig.add_vrect(x0=1e-3, x1=600, fillcolor=GREEN, opacity=0.08, line_width=0)
+fig.add_annotation(x=np.log10(2), y=1.0, yref="paper", text="fits in a consultation (< 10 min)", showarrow=False,
+                   font=dict(color=LGREEN, size=13), xanchor="left", yanchor="bottom")
+for k, st in enumerate(strategies):
+    tt = nsim[k] * np.array([c[0] for c in costs])
+    fig.add_trace(go.Scatter(x=[tt.min(), tt.max()], y=[st, st], mode="lines", line=dict(color="lightgray", width=10),
+                             showlegend=False, hoverinfo="skip"))
+for cost, col, lab in costs:
+    fig.add_trace(go.Scatter(x=nsim * cost, y=strategies, mode="markers", name=lab,
+                             marker=dict(size=18, color=col, line=dict(color="white", width=2)),
+                             hovertemplate="%{x:.3s} s<extra></extra>"))
+ticks = [1, 60, 3600, 86400, 3.15e7, 3.15e9]
+style(fig, 560, 420, "Total computing time (log scale)", None)
+fig.update_xaxes(type="log", tickvals=ticks, ticktext=["1 s", "1 min", "1 h", "1 day", "1 yr", "100 yr"], tickangle=0,
+                 range=[-1.2, 10.3])
+fig.update_yaxes(showgrid=False, autorange="reversed")
+fig.update_layout(legend=dict(orientation="h", x=0, y=-0.25, yanchor="top"), margin=dict(l=10, r=20, t=40, b=40))
+fig.show()
+```
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+The new requirement
+:::
+
+::: {.mybox-body}
+
+* To implement inverse problems in **realistic clinical scenarios**, the forward problem must be solved in **milliseconds to seconds**, not hours.
+
+:::
+
+::::
+
+## Can we just buy a bigger computer?
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Hardware helps...
+:::
+
+::: {.mybox-body}
+
+* Parallel computing, GPUs (graphics processing unit), cloud
+* Factor **10 to 1000** on a well-suited problem
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+...but is not enough
+:::
+
+::: {.mybox-body}
+
+* We need factors of **10⁴ to 10⁶**
+* Hospitals do not have supercomputers; data **privacy** limits the cloud
+* Energy and cost of computing for **every patient**
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+* The key observation:
+  * for a **given organ and disease**, we always solve the **same kind of problem**, only the **parameters** change
+  * the solutions for different patients **look alike**
+* → do the heavy work **once**, then reuse it for every patient
+
+::: {.fragment}
+
+* This is the idea of **surrogate models** (also called **metamodels**, **emulators**, **reduced-order models**)
+
+:::
+
+```{python}
+lab = ["Bigger hardware", "Needed by a twin", "Surrogate model"]
+lo, hi = [1, 4, 3], [3, 6, 6]
+fig = go.Figure()
+for i, (l, a, b, c) in enumerate(zip(lab, lo, hi, [GREY, PINK, TEAL])):
+    fig.add_trace(go.Bar(y=[l], x=[b - a], base=[a], orientation="h", marker_color=c, width=0.55, showlegend=False,
+                         text=[["", "10", "10²", "10³", "10⁴", "10⁵", "10⁶"][a] + " to " + ["", "10", "10²", "10³", "10⁴", "10⁵", "10⁶"][b]], textposition="inside", insidetextanchor="middle", textfont=dict(color="white", size=15)))
+style(fig, None, 210, "Speed-up factor (×)", None)
+fig.update_xaxes(range=[0, 6.5], tickvals=list(range(0, 7)), ticktext=["1", "10", "10²", "10³", "10⁴", "10⁵", "10⁶"])
+fig.update_yaxes(autorange="reversed")
+fig.update_layout(margin=dict(l=150, r=10, t=10, b=45))
+fig.show()
+```
+
+:::
+
+::::
+
+# 2. Surrogate models {.part-slide}
+
+## A model of the model
+
+:::: {.columns}
+
+::: {.column width="33%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Full model (slow)
+:::
+
+::: {.mybox-body}
+
+$$ \boldsymbol{\mu} \;\longmapsto\; \vect{y} = \mathcal{M}_h(\boldsymbol{\mu}) $$
+
+* solve $\matrice{K}(\boldsymbol{\mu})\,\vect{U} = \vect{F}$ with $N \approx 10^6$ unknowns
+* **minutes to days** per run
+
+:::
+
+::::
+
+:::
+
+::: {.column width="33%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Training data (offline)
+:::
+
+::: {.mybox-body}
+
+$$ \big\{\, \boldsymbol{\mu}_i,\; \vect{y}_i = \mathcal{M}_h(\boldsymbol{\mu}_i) \,\big\}_{i=1}^{n} $$
+
+* $n$ = tens to thousands of **simulations**
+* run **once**, on a cluster
+
+:::
+
+::::
+
+:::
+
+::: {.column width="33%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Surrogate (fast)
+:::
+
+::: {.mybox-body}
+
+$$ \widetilde{\mathcal{M}}(\boldsymbol{\mu}) \approx \mathcal{M}_h(\boldsymbol{\mu}) $$
+
+* **milliseconds** per run
+* used online, thousands of times, to find **this patient's** parameters:
+$$ \hat{\boldsymbol{\mu}} = \argmin_{\boldsymbol{\mu}} \big\| \vect{y}_{\text{obs}} - \widetilde{\mathcal{M}}(\boldsymbol{\mu}) \big\|^2 $$
+
+:::
+
+::::
+
+:::
+
+::::
+
+**Two general recipes** for $\widetilde{\mathcal{M}}$ ($\vect{y}$ = a few numbers, max strain, FFR..., or a whole **field**):
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* **Learn the input → output map** (kriging, Part 3.3; neural networks, Part 4)
+$$ \widetilde{\mathcal{M}}(\boldsymbol{\mu}) = \sum_{i=1}^{n} w_i\, k(\boldsymbol{\mu}, \boldsymbol{\mu}_i) $$
+  blend of training answers, weighted by similarity
+
+:::
+
+::: {.column width="50%"}
+
+* **Reduce the unknowns** (POD, PGD, Part 3.4)
+$$ \vect{U}(\boldsymbol{\mu}) \approx \sum_{k=1}^{m} a_k(\boldsymbol{\mu})\, \boldsymbol{\phi}_k, \qquad m \ll N $$
+  a few typical patterns, patient-specific weights
+
+:::
+
+::::
+
+* An old idea: a **nomogram** is a chart computed once, read instantly. A surrogate is a **"virtual chart"** with many inputs [@courardPGDAbaquesVirtuelsPour2016a]
+
+## The offline / online split
+
+![](Figures/Course/offline_online.svg){.nostretch width="85%" fig-align="center"}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* **Offline** (by the engineers, once per organ / disease / device)
+  * many simulations, or a long training
+  * hours to weeks on a cluster: **acceptable**
+
+:::
+
+::: {.column width="50%"}
+
+* **Online** (at the hospital, for each patient)
+  * evaluate the surrogate thousands of times in the inverse problem
+  * **seconds** on a laptop: **compatible with the clinic**
+
+:::
+
+::::
+
+## A surrogate adds one more error
+
+We now replace the FE model $\mathcal{M}_h$ by a surrogate $\widetilde{\mathcal{M}}$. The error budget of Part 1 gains a term:
+
+$$
+\vect{y}_{\text{obs}} - \widetilde{\mathcal{M}}(\vect{c};\hat{\boldsymbol{\mu}}) =
+\underbrace{\vect{y}_{\text{obs}} - \vect{y}_{\text{true}}}_{\text{measurement}} +
+\underbrace{\vect{y}_{\text{true}} - \mathcal{M}(\boldsymbol{\mu})}_{\text{model}} +
+\underbrace{\mathcal{M}(\boldsymbol{\mu}) - \mathcal{M}(\hat{\boldsymbol{\mu}})}_{\text{parameters}} +
+\underbrace{\mathcal{M} - \mathcal{M}_h}_{\text{computation}} +
+\underbrace{\mathcal{M}_h - \widetilde{\mathcal{M}}}_{\text{surrogate}}
+$$
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* Rule of thumb: the **surrogate error** should be **much smaller** than the **measurement noise** and the **model error**
+  * then the speed-up is "free"
+* The surrogate error must be **checked** on simulations **not used** for training
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+In our lung example (Part 4)
+:::
+
+::: {.mybox-body}
+
+* Surrogate error: a **few percent** of the displacement
+* Image registration noise: about a **voxel** (≈ 1 mm)
+* Model error (no airways, simplified pleura): **larger** than both
+
+:::
+
+::::
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Clinical analogy: the pulse oximeter
+:::
+
+::: {.mybox-body}
+
+* SpO₂ (peripheral oxygen saturation, from the pulse oximeter) is a **fast surrogate** of SaO₂ (arterial oxygen saturation, from the blood gas): its error, about 2 to 3 %, is small compared with what changes the decision, so we use it every minute
+* It is trusted **only in its validated range**: below about 80 % saturation, or with poor perfusion, we go back to the blood gas, as we go back to the full FE model outside the training range
+
+:::
+
+::::
+
+## Choosing the training simulations
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+* Which parameter values should we simulate offline? (**design of experiments**)
+* **Grid**: 10 values per parameter
+  * 2 parameters: 100 simulations
+  * 6 parameters: **1 000 000** simulations
+  * this explosion is the **curse of dimensionality**
+* **Space-filling** designs (Latin hypercube): spread the points evenly, any number of points
+* **Adaptive**: add simulations where the surrogate is **least sure** (next section)
+
+:::
+
+::: {.column width="55%"}
+
+```{python}
+n = 25
+g = np.linspace(0.1, 0.9, 5)
+GX, GY = np.meshgrid(g, g)
+def lhs(n, d):
+    out = np.zeros((n, d))
+    for j in range(d):
+        out[:, j] = (rng.permutation(n) + rng.random(n)) / n
+    return out
+L = lhs(n, 2)
+fig = make_subplots(rows=1, cols=2, subplot_titles=("Grid (25 points)", "Latin hypercube (25 points)"))
+fig.add_trace(go.Scatter(x=GX.ravel(), y=GY.ravel(), mode="markers", marker=dict(size=10, color=TEAL), showlegend=False), 1, 1)
+fig.add_trace(go.Scatter(x=L[:, 0], y=L[:, 1], mode="markers", marker=dict(size=10, color=PINK), showlegend=False), 1, 2)
+style(fig, 600, 330)
+fig.update_xaxes(range=[0, 1], title="Stiffness (scaled)")
+fig.update_yaxes(range=[0, 1], title="Pressure (scaled)", col=1)
+fig.update_yaxes(range=[0, 1], col=2)
+fig.update_layout(margin=dict(t=40))
+fig.show()
+```
+
+* Project each design on an axis: the grid only tests **5 values**, the hypercube **25**
+
+:::
+
+::::
+
+# 3. Kriging {.part-slide}
+
+## Kriging (Gaussian process regression)
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+* Born in **mining**: estimate the gold content between a few boreholes [@matheronPrinciplesGeostatistics1963]
+* Used for computer simulations since the late 1980s [@sacksDesignAnalysisComputer1989;@rasmussenGaussianProcessesMachine2006]
+* Idea: points with **close parameters** have **close responses**
+  * the prediction is a **weighted average** of the training simulations, weights depending on distance
+  * passes **exactly** through the training points
+  * gives a **confidence band**: narrow near the data, wide far from it
+* **Slider**: add simulations one by one, each where the surrogate is **least sure**
+
+:::
+
+::: {.column width="55%"}
+
+```{python}
+fq = lambda s: 0.6 + 0.5 * np.sin(5 * s) * np.exp(-1.5 * s) + 0.15 * s  # "max strain vs stiffness"
+xs = np.linspace(0, 1.6, 300)
+ell, sf = 0.18, 0.4
+k = lambda a, b: sf ** 2 * np.exp(-0.5 * (a[:, None] - b[None, :]) ** 2 / ell ** 2)
+Xtr = [0.1, 1.5]
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=xs, y=fq(xs), line=dict(color=NAVY, dash="dot", width=2), name="True FE response (unknown)"))
+steps = []
+for it in range(8):
+    X = np.array(Xtr)
+    K = k(X, X) + 1e-8 * np.eye(len(X))
+    ks = k(xs, X)
+    mu0 = np.mean(fq(X))
+    alpha = np.linalg.solve(K, fq(X) - mu0)
+    mean = mu0 + ks @ alpha
+    var = np.clip(sf ** 2 - np.sum(ks * np.linalg.solve(K, ks.T).T, axis=1), 0, None)
+    sd = np.sqrt(var)
+    fig.add_trace(go.Scatter(x=np.r_[xs, xs[::-1]], y=np.r_[mean + 2 * sd, (mean - 2 * sd)[::-1]], fill="toself",
+                             fillcolor="rgba(218,59,247,0.18)", line=dict(width=0), hoverinfo="skip", name="95% confidence"))
+    fig.add_trace(go.Scatter(x=xs, y=mean, line=dict(color=PINK, width=3), name="Kriging surrogate"))
+    fig.add_trace(go.Scatter(x=X, y=fq(X), mode="markers", marker=dict(size=11, color=TEAL), name="FE simulations"))
+    steps.append(len(X))
+    Xtr.append(float(xs[np.argmax(sd)]))
+style(fig, 640, 450, "Tissue stiffness (scaled)", "Maximal strain (scaled)")
+fig.update_yaxes(range=[-0.2, 1.6])
+add_slider(fig, steps, 3, always_visible=1, prefix="Number of FE simulations: ", active=2)
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Prior: $Y(\mu) \sim \mathcal{GP}\big(m, k(\mu,\mu')\big)$, e.g. $\;k(\mu,\mu') = \sigma^2 \exp\Big(-\dfrac{\|\mu - \mu'\|^2}{2\ell^2}\Big)$
+
+Training points $\mu_1\dots\mu_n$, responses $\vect{y}$, $\;K_{ij} = k(\mu_i,\mu_j)$, $\;\vect{k}(\mu)_i = k(\mu,\mu_i)$:
+$$ \hat y(\mu) = m + \vect{k}(\mu)^T\matrice{K}^{-1}(\vect{y} - m\vect{1}), \qquad s^2(\mu) = \sigma^2 - \vect{k}(\mu)^T\matrice{K}^{-1}\vect{k}(\mu) $$
+Hyperparameters $(\sigma, \ell)$ by maximum likelihood. Adaptive design (demo): next point $\mu_{n+1} = \argmax s(\mu)$; for optimisation, expected improvement instead.
+
+</details>
+:::
+
+## Kriging: strengths and limits
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Strengths
+:::
+
+::: {.mybox-body}
+
+:::{.green-bullets}
+
+* Very **few simulations** needed (tens to hundreds)
+* Built-in **uncertainty**: the surrogate knows where it does not know
+* **Adaptive** design: simulate where it matters
+* A standard tool to **emulate** expensive models in Bayesian calibration [@kennedyBayesianCalibrationComputer2001]
+
+:::
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Limits
+:::
+
+::: {.mybox-body}
+
+:::{.red-bullets}
+
+* Best for a **few outputs** (scalars), not for a full 3D field of millions of values
+* Degrades beyond **~10–20 parameters**
+* Treats the FE model as a **black box**: ignores the physics inside
+
+:::
+
+:::
+
+::::
+
+:::
+
+::::
+
+```{python}
+d = np.arange(1, 11)
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=d, y=10.0 ** d, mode="lines+markers", line=dict(color=PINK, width=3), name="grid, 10 values per parameter"))
+fig.add_trace(go.Scatter(x=d, y=10 * d, mode="lines+markers", line=dict(color=TEAL, width=3), name="Kriging + space-filling design (≈ 10 per parameter)"))
+fig.add_hline(y=1000, line=dict(color=GREY, dash="dot"), annotation_text="1000 runs ≈ 6 weeks at 1 h each", annotation_position="top left")
+style(fig, None, 215, "Number of parameters", "Simulations needed", legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", font=dict(size=12)))
+fig.update_yaxes(type="log", dtick=2, exponentformat="power")
+fig.update_layout(margin=dict(l=65, r=10, t=40, b=45))
+fig.show()
+```
+
+* To predict **whole fields** (the displacement of every point of the lung), we use **reduced-order models**
+
+
+
+# 4. Reduced-order models {.part-slide}
+
+## Solutions look alike
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* A FE solution has **millions** of numbers... but for a family of patients, they are **strongly correlated**
+  * all lungs inflate in a broadly similar way
+  * differences can be described by a **few typical patterns**
+* Familiar ideas:
+  * **JPEG** compression: an image stored with a few patterns
+  * an **ECG** described by a few characteristic waves
+  * **Eigenfaces**: any face ≈ average face + a few "face modes"
+
+```{python}
+# --- a real (small) finite element solve: transient heat on a 12 x 12 x 2 mesh of linear triangles (T3) ---
+import matplotlib.tri as mtri
+ne = 12; Lh = 0.02; nn = ne + 1
+xn = np.linspace(0, Lh, nn)
+XN, YN = np.meshgrid(xn, xn); X1, Y1 = XN.ravel(), YN.ravel()     # node coordinates (m)
+tris = []
+for ey in range(ne):
+    for ex in range(ne):
+        n0, n1, n2, n3 = ey * nn + ex, ey * nn + ex + 1, (ey + 1) * nn + ex + 1, (ey + 1) * nn + ex
+        tris += [(n0, n1, n2), (n0, n2, n3)]
+tris = np.array(tris)
+K0 = np.zeros((nn * nn, nn * nn)); M0 = np.zeros_like(K0)
+for t in tris:                                   # T3 element matrices: constant gradients
+    xy = np.c_[X1[t], Y1[t]]
+    B = np.array([[xy[1, 1] - xy[2, 1], xy[2, 1] - xy[0, 1], xy[0, 1] - xy[1, 1]],
+                  [xy[2, 0] - xy[1, 0], xy[0, 0] - xy[2, 0], xy[1, 0] - xy[0, 0]]])
+    A2 = abs(np.linalg.det(np.c_[np.ones(3), xy]))   # twice the area
+    K0[np.ix_(t, t)] += B.T @ B / (2 * A2)
+    M0[np.ix_(t, t)] += A2 / 24 * (np.ones((3, 3)) + np.eye(3))
+bnd = (X1 < 1e-9) | (X1 > Lh - 1e-9) | (Y1 < 1e-9) | (Y1 > Lh - 1e-9)
+free = ~bnd
+rhoc, q0, r0, dt, nt = 3.6e6, 3e5, 2.5e-3, 10.0, 30
+
+
+def solve_heat(k, xs):
+    """Implicit Euler on T3 elements; returns nodal temperature rise (degC) every 10 s up to 300 s."""
+    s = q0 * np.exp(-((X1 - xs) ** 2 + (Y1 - 0.012) ** 2) / r0 ** 2)
+    F = M0 @ s
+    A = (rhoc * M0 + dt * k * K0)[np.ix_(free, free)]
+    T = np.zeros(nn * nn); out = []
+    for _ in range(nt):
+        T[free] = np.linalg.solve(A, rhoc * M0[np.ix_(free, free)] @ T[free] + dt * F[free])
+        out.append(T.copy())
+    return np.array(out)
+
+
+train = [(k, xs) for k in (0.4, 0.5, 0.6) for xs in np.linspace(0.005, 0.015, 6)]     # W/(m K), m
+S2 = np.concatenate([solve_heat(*q)[2::3] for q in train]).T          # 18 runs x 10 instants = 180 snapshots
+U2, s2, _ = np.linalg.svd(S2, full_matrices=False)
+
+Sk = np.concatenate([solve_heat(k, 0.01)[2::3] for k in np.linspace(0.3, 0.7, 18)]).T   # 180 snapshots, conductivity varies
+sk = np.linalg.svd(Sk, compute_uv=False)
+sr = np.linalg.svd(np.random.default_rng(0).normal(size=Sk.shape), compute_uv=False)
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=np.arange(1, 21), y=sk[:20] / sk[0], mode="lines+markers", line=dict(color=TEAL, width=3), marker=dict(size=6), name="FE heat solutions (180 snapshots)"))
+fig.add_trace(go.Scatter(x=np.arange(1, 21), y=sr[:20] / sr[0], mode="lines+markers", line=dict(color=GREY, width=3, dash="dot"), marker=dict(size=6), name="random numbers, same size"))
+style(fig, None, 230, "Mode number k", r"$\sigma_k/\sigma_1$", legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", font=dict(size=12)))
+fig.update_xaxes(range=[0.5, 20.5])
+fig.update_yaxes(type="log", dtick=3, exponentformat="power")
+fig.update_layout(margin=dict(l=60, r=10, t=30, b=45))
+fig.show()
+```
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Reduced-order model (ROM)
+:::
+
+::: {.mybox-body}
+
+* Write the solution as a combination of $m$ **modes**:
+$$ \vect{u}(\vect{x};\boldsymbol{\mu}) \approx \sum_{k=1}^{m} a_k(\boldsymbol{\mu})\, \boldsymbol{\phi}_k(\vect{x}) $$
+  * $\boldsymbol{\phi}_k$: **spatial modes** (typical deformation patterns), computed **once**
+  * $a_k(\boldsymbol{\mu})$: a few **coefficients** depending on the patient's parameters
+* $m \approx 5$–$50$ instead of $N \approx 10^6$ unknowns
+
+:::
+
+::::
+
+:::
+
+::::
+
+## POD: one mode = a shape in space × an amplitude in time
+
+:::: {.columns}
+
+::: {.column width="42%"}
+
+* **Melde's string**: fixed at both ends, shaken at frequency $f$: a standing wave with $n$ loops
+$$ u(x,t) = \underbrace{A \sin\!\Big(\frac{n\pi x}{L}\Big)}_{\phi(x)\text{: shape}} \times \underbrace{\cos(2\pi f t)}_{a(t)\text{: amplitude}} $$
+  one shape stored once, **one number per instant** ($u$ in mm, $x$ in m, $t$ in s)
+* **Proper Orthogonal Decomposition (POD)** finds such shapes automatically and adds several:
+$$ \vect{u}(\vect{x};\boldsymbol{\mu}) \approx \sum_{k=1}^{m} a_k(\boldsymbol{\mu})\, \boldsymbol{\phi}_k(\vect{x}) $$
+  1. **Offline**: FE runs for well-chosen $\boldsymbol{\mu}$ → **snapshots**
+  2. **SVD** (as in principal component analysis) extracts the dominant patterns [@sirovichTurbulenceDynamicsCoherent1987;@chatterjeeIntroductionProperOrthogonal2000]
+  3. **Online**: find the $a_k$ of a new patient (projection or interpolation)
+
+:::
+
+::: {.column width="58%"}
+
+```{python}
+L, A, n, f = 1.0, 10.0, 3, 1.0                 # m, mm, loops, Hz
+xm = np.linspace(0, L, 200)
+phi = A * np.sin(n * np.pi * xm / L)
+tt = np.linspace(0, 1 / f, 41)
+at = np.cos(2 * np.pi * f * tt)
+fig = make_subplots(rows=2, cols=2, row_heights=[0.42, 0.58], vertical_spacing=0.2, horizontal_spacing=0.12,
+                    specs=[[{}, {}], [{"colspan": 2}, None]],
+                    subplot_titles=("Shape in space φ(x) (fixed)", "Amplitude in time a(t)", "The string u(x, t) = φ(x) × a(t)"))
+fig.add_trace(go.Scatter(x=xm, y=phi, line=dict(color=TEAL, width=3), showlegend=False, hoverinfo="skip"), 1, 1)
+fig.add_trace(go.Scatter(x=tt, y=at, line=dict(color=PINK, width=3), showlegend=False, hoverinfo="skip"), 1, 2)
+for sgn in (1, -1):
+    fig.add_trace(go.Scatter(x=xm, y=sgn * phi, line=dict(color="lightgray", width=1.5, dash="dot"), showlegend=False, hoverinfo="skip"), 2, 1)
+# animated traces: moving dot on a(t), the string
+fig.add_trace(go.Scatter(x=[tt[0]], y=[at[0]], mode="markers", marker=dict(size=14, color=PINK, line=dict(color="white", width=2)),
+                         showlegend=False, hoverinfo="skip"), 1, 2)
+fig.add_trace(go.Scatter(x=xm, y=phi * at[0], line=dict(color=NAVY, width=4), showlegend=False, hoverinfo="skip"), 2, 1)
+# every frame restates all traces (static ones unchanged) so none disappears during the animation
+static = [fig.data[i] for i in range(4)]
+fig.frames = [go.Frame(data=static + [go.Scatter(x=[t0], y=[a0], xaxis="x2", yaxis="y2"),
+                                      go.Scatter(x=xm, y=phi * a0, xaxis="x3", yaxis="y3")],
+                       traces=list(range(6)), name=str(k))
+              for k, (t0, a0) in enumerate(zip(tt, at))]
+style(fig, None, 500)
+fig.update_xaxes(title_text="x (m)", row=1, col=1); fig.update_yaxes(title_text="φ (mm)", range=[-1.2 * A, 1.2 * A], row=1, col=1)
+fig.update_xaxes(title_text="t (s)", row=1, col=2); fig.update_yaxes(title_text="a (no unit)", range=[-1.2, 1.2], row=1, col=2)
+fig.update_xaxes(title_text="x (m)", row=2, col=1); fig.update_yaxes(title_text="u (mm)", range=[-1.2 * A, 1.2 * A], row=2, col=1)
+fig.update_layout(margin=dict(t=40, b=40), updatemenus=[dict(type="buttons", direction="left", x=0.0, y=-0.12, xanchor="left", yanchor="top",
+    buttons=[dict(label="▶ Play", method="animate",
+                  args=[None, dict(frame=dict(duration=60, redraw=False), transition=dict(duration=0), fromcurrent=True, mode="immediate")]),
+             dict(label="❚❚ Pause", method="animate",
+                  args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])])
+fig.show()
+```
+
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+Snapshot matrix $\matrice{S} = [\vect{u}(\boldsymbol{\mu}_1),\dots,\vect{u}(\boldsymbol{\mu}_n)] \in \mathbb{R}^{N\times n}$, SVD (singular value decomposition) $\matrice{S} = \matrice{U}\matrice{\Sigma}\matrice{V}^T$.
+
+POD basis $\matrice{\Phi} = [\boldsymbol{\phi}_1\dots\boldsymbol{\phi}_m]$ = first $m$ columns of $\matrice{U}$; it minimises $\sum_j \|\vect{u}(\boldsymbol{\mu}_j) - \matrice{\Phi}\matrice{\Phi}^T\vect{u}(\boldsymbol{\mu}_j)\|^2 = \sum_{k>m}\sigma_k^2$. Choose $m$ such that $\sum_{k\le m}\sigma_k^2 / \sum_k \sigma_k^2 \ge 1 - \varepsilon$.
+
+**Galerkin projection** online: $\vect{U} \approx \matrice{\Phi}\vect{a}$,
+$$ \underbrace{\big(\matrice{\Phi}^T\matrice{K}(\boldsymbol{\mu})\matrice{\Phi}\big)}_{m\times m}\,\vect{a}(\boldsymbol{\mu}) = \matrice{\Phi}^T\vect{F}(\boldsymbol{\mu}) $$
+(non-linear terms need hyper-reduction, e.g. EIM/DEIM (empirical interpolation methods), to keep the cost independent of $N$).
+
+</details>
+:::
+
+## POD of an image: the same idea on a photo
+
+```{python}
+import base64, io
+from PIL import Image
+img = np.asarray(Image.open("Figures/pole_meca.jpg").convert("RGB"), float) / 255
+nr, nc, _ = img.shape
+svds = [np.linalg.svd(img[:, :, c], full_matrices=False) for c in range(3)]
+ks = [1, 2, 5, 10, 20, 50, 100]
+def rank_k(k):
+    return np.dstack([(U[:, :k] * s[:k]) @ Vt[:k] for U, s, Vt in svds]).clip(0, 1)
+def to_uri(a):
+    buf = io.BytesIO(); Image.fromarray((255 * a).astype(np.uint8)).save(buf, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+fig = go.Figure()
+for k in ks:
+    fig.add_trace(go.Image(source=to_uri(rank_k(k)), hoverinfo="skip"))
+style(fig, None, 380)
+fig.update_xaxes(visible=False); fig.update_yaxes(visible=False)
+pct = [100 * k * (nr + nc + 1) / (nr * nc) for k in ks]
+labels = [f"{k} ({'< 1' if q < 1 else f'{q:.0f}'} %)" for k, q in zip(ks, pct)]
+add_slider(fig, labels, 1, prefix="Number of modes (share of the original numbers): ", active=2, y=-0.02)
+fig.update_layout(margin=dict(l=0, r=0, t=0, b=105))
+fig.layout.sliders[0].pad.t = 5
+fig.show()
+```
+
+* The image is a matrix: each **row** of pixels is a "snapshot"; the SVD gives **modes** (typical row patterns) ranked by importance
+* **5 modes**: the building is already recognisable; **50 modes**: hard to tell from the original, for a fraction of the numbers
+* Same maths as for the lung: a FE field instead of a photo
+
+::: {.maths}
+<details>
+<summary>🐍 Python code</summary>
+
+```python
+import numpy as np
+from PIL import Image
+
+img = np.asarray(Image.open("pole_meca.jpg").convert("L"), float)  # grey levels
+U, s, Vt = np.linalg.svd(img, full_matrices=False)  # POD = SVD
+
+k = 10                                   # number of modes kept
+img_k = (U[:, :k] * s[:k]) @ Vt[:k]      # rebuild with k modes
+storage = k * (img.shape[0] + img.shape[1] + 1) / img.size
+print(f"{k} modes: {100 * storage:.0f} % of the numbers")
+Image.fromarray(img_k.clip(0, 255).astype(np.uint8)).show()
+```
+
+</details>
+:::
+
+## POD: rebuilding a new case with a few modes
+
+:::: {.columns}
+
+::: {.column width="36%"}
+
+![](Figures/Course/heat_problem.svg){width="100%" fig-align="center"}
+
+* **Offline**: 18 FE runs (3 values of $k$ × 6 of $x_s$), 10 instants each → 180 snapshots
+* **New case**: $k$ = 0.47 W/(m·K), $x_s$ = 1.15 cm, never simulated
+* **Slider**: the modes $\boldsymbol{\phi}_k$ stay **fixed**, only the weights $a_k$ change; cost depends on $m$, **not** on the mesh
+
+:::
+
+::: {.column width="64%"}
+
+```{python}
+# --- a real (small) finite element solve: transient heat on a 12 x 12 x 2 mesh of linear triangles (T3) ---
+import matplotlib.tri as mtri
+ne = 12; Lh = 0.02; nn = ne + 1
+xn = np.linspace(0, Lh, nn)
+XN, YN = np.meshgrid(xn, xn); X1, Y1 = XN.ravel(), YN.ravel()     # node coordinates (m)
+tris = []
+for ey in range(ne):
+    for ex in range(ne):
+        n0, n1, n2, n3 = ey * nn + ex, ey * nn + ex + 1, (ey + 1) * nn + ex + 1, (ey + 1) * nn + ex
+        tris += [(n0, n1, n2), (n0, n2, n3)]
+tris = np.array(tris)
+K0 = np.zeros((nn * nn, nn * nn)); M0 = np.zeros_like(K0)
+for t in tris:                                   # T3 element matrices: constant gradients
+    xy = np.c_[X1[t], Y1[t]]
+    B = np.array([[xy[1, 1] - xy[2, 1], xy[2, 1] - xy[0, 1], xy[0, 1] - xy[1, 1]],
+                  [xy[2, 0] - xy[1, 0], xy[0, 0] - xy[2, 0], xy[1, 0] - xy[0, 0]]])
+    A2 = abs(np.linalg.det(np.c_[np.ones(3), xy]))   # twice the area
+    K0[np.ix_(t, t)] += B.T @ B / (2 * A2)
+    M0[np.ix_(t, t)] += A2 / 24 * (np.ones((3, 3)) + np.eye(3))
+bnd = (X1 < 1e-9) | (X1 > Lh - 1e-9) | (Y1 < 1e-9) | (Y1 > Lh - 1e-9)
+free = ~bnd
+rhoc, q0, r0, dt, nt = 3.6e6, 3e5, 2.5e-3, 10.0, 30
+
+
+def solve_heat(k, xs):
+    """Implicit Euler on T3 elements; returns nodal temperature rise (degC) every 10 s up to 300 s."""
+    s = q0 * np.exp(-((X1 - xs) ** 2 + (Y1 - 0.012) ** 2) / r0 ** 2)
+    F = M0 @ s
+    A = (rhoc * M0 + dt * k * K0)[np.ix_(free, free)]
+    T = np.zeros(nn * nn); out = []
+    for _ in range(nt):
+        T[free] = np.linalg.solve(A, rhoc * M0[np.ix_(free, free)] @ T[free] + dt * F[free])
+        out.append(T.copy())
+    return np.array(out)
+
+
+train = [(k, xs) for k in (0.4, 0.5, 0.6) for xs in np.linspace(0.005, 0.015, 6)]     # W/(m K), m
+S2 = np.concatenate([solve_heat(*q)[2::3] for q in train]).T          # 18 runs x 10 instants = 180 snapshots
+U2, s2, _ = np.linalg.svd(S2, full_matrices=False)
+unew = solve_heat(0.47, 0.0115)[-1]                                   # new patient, t = 300 s
+M = 6
+a = U2[:, :M].T @ unew
+# display: the exact piecewise-linear (T3) field, sampled on a fine grid
+TRI = mtri.Triangulation(X1 * 100, Y1 * 100, tris)                    # cm
+xf = np.linspace(0, Lh * 100, 121); XF, YF = np.meshgrid(xf, xf)
+p1 = lambda v: np.asarray(mtri.LinearTriInterpolator(TRI, v)(XF, YF).filled(0.0))
+FIELD = [[0, "#ffffff"], [0.35, "#fdd9b5"], [0.7, ORANGE], [1, RED]]
+zmax = float(unew.max())
+mesh_x, mesh_y = [], []
+for t in tris:
+    for i0, i1 in ((0, 1), (1, 2), (2, 0)):
+        mesh_x += [X1[t[i0]] * 100, X1[t[i1]] * 100, None]; mesh_y += [Y1[t[i0]] * 100, Y1[t[i1]] * 100, None]
+sub = lambda k: chr(0x2080 + k)
+fig = make_subplots(rows=2, cols=6, row_heights=[0.6, 0.4], vertical_spacing=0.16, horizontal_spacing=0.03,
+                    specs=[[{"colspan": 2}, None, {"colspan": 2}, None, {"colspan": 2}, None], [{}] * 6],
+                    subplot_titles=[r"$\text{New case: full FE, } t = 300\,\mathrm{s}$", r"$\text{Rebuilt with } m \text{ modes}$", r"$\text{Weights } a_k\ (^\circ\mathrm{C})$"] +
+                                   [rf"$\phi_{k + 1}$" for k in range(M)])
+fig.add_trace(go.Heatmap(x=xf, y=xf, z=p1(unew), zsmooth="best", colorscale=FIELD, zmin=0, zmax=zmax, showscale=False,
+                         hovertemplate="ΔT = %{z:.2f} °C<extra></extra>"), 1, 1)
+for col in (1, 3):
+    fig.add_trace(go.Scatter(x=mesh_x, y=mesh_y, mode="lines", line=dict(color=NAVY, width=0.5), opacity=0.3, showlegend=False, hoverinfo="skip"), 1, col)
+for k in range(M):
+    phi = U2[:, k] * np.sign(a[k])
+    fig.add_trace(go.Heatmap(x=xf, y=xf, z=p1(phi), zsmooth="best", colorscale="RdBu_r", zmid=0, showscale=False, hoverinfo="skip"), 2, k + 1)
+ms = list(range(1, M + 1))
+for m in ms:
+    rec = U2[:, :m] @ a[:m]
+    err = np.linalg.norm(rec - unew) / np.linalg.norm(unew)
+    w = np.where(np.arange(M) < m, np.abs(a), 0.0)
+    wplot = np.where(w > 0, w, 0.04)
+    fig.add_trace(go.Heatmap(x=xf, y=xf, z=p1(rec), zsmooth="best", colorscale=FIELD, zmin=0, zmax=zmax, showscale=False,
+                             hovertemplate="ΔT = %{z:.2f} °C<extra></extra>"), 1, 3)
+    fig.add_trace(go.Bar(x=[rf"$a_{k + 1}$" for k in range(M)], y=wplot, marker_color=[PINK if k < m else "lightgray" for k in range(M)],
+                         text=[f"{v:.2g}" for v in w], textposition="outside", showlegend=False, hoverinfo="skip"), 1, 5)
+    fig.add_annotation(x=0.98, y=0.97, xref="x3 domain", yref="y3 domain", xanchor="right", yanchor="top", text=f"error {100 * err:.2g} %", showarrow=False,
+                       font=dict(color=PINK, size=14), visible=(m == 1), name=f"err{m}")
+style(fig, None, 520)
+for r, c in [(1, 1), (1, 3)] + [(2, k + 1) for k in range(M)]:
+    fig.update_xaxes(visible=False, row=r, col=c)
+    fig.update_yaxes(visible=False, scaleanchor=None, row=r, col=c)
+fig.update_yaxes(type="log", range=[-1.5, np.log10(4 * float(np.abs(a).max()))], dtick=1, showgrid=True, title=None, row=1, col=5)
+axn = ["", "2"] + [str(k) for k in range(4, 4 + M)]
+for (r, c), ax in zip([(1, 1), (1, 3)] + [(2, k + 1) for k in range(M)], axn):
+    fig.update_yaxes(scaleanchor="x" + ax, scaleratio=1, row=r, col=c)
+fig.update_layout(margin=dict(l=10, r=10, t=40, b=20))
+add_slider(fig, ms, 2, always_visible=3 + M, prefix="Number of modes m: ", active=0, y=-0.04)
+# show the matching error label on each slider step
+err_idx = [i for i, an in enumerate(fig.layout.annotations) if (an.name or "").startswith("err")]
+for j, st in enumerate(fig.layout.sliders[0].steps):
+    st.method = "update"
+    st.args = [st.args[0], {f"annotations[{i}].visible": (i == err_idx[j]) for i in err_idx}]
+fig.show()
+```
+
+:::
+
+::::
+
+## POD: what to watch out for
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Strengths
+:::
+
+::: {.mybox-body}
+
+:::{.green-bullets}
+
+* Predicts **whole fields**
+* **Interpretable**: modes are deformation patterns you can look at
+* Can keep the **physics** (projection of the equations)
+* Mature, well understood mathematically
+
+:::
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Limits
+:::
+
+::: {.mybox-body}
+
+:::{.red-bullets}
+
+* Needs **many costly snapshots** offline, chosen wisely
+* Only valid **within the training range** (a patient outside it → wrong answer)
+* Strongly **non-linear** problems (large deformations, contact) need many modes or extra tricks
+* **Shape variability** between patients is hard: modes live on one mesh
+
+:::
+
+:::
+
+::::
+
+:::
+
+::::
+
+```{python}
+xg = np.linspace(0.002, 0.018, 33)
+B5 = U2[:, :5]
+err = []
+for xs in xg:
+    ut = solve_heat(0.5, xs)[-1]
+    err.append(100 * np.linalg.norm(ut - B5 @ (B5.T @ ut)) / np.linalg.norm(ut))
+fig = go.Figure(go.Scatter(x=100 * xg, y=err, mode="lines+markers", line=dict(color=PINK, width=3), marker=dict(size=6), name="5-mode error"))
+fig.add_vrect(x0=0.5, x1=1.5, fillcolor=TEAL, opacity=0.15, line_width=0, annotation_text="training range", annotation_position="top left")
+style(fig, None, 190, r"$\text{Source position } x_s\ (\mathrm{cm})$", "Error (%)")
+fig.update_layout(margin=dict(l=60, r=10, t=10, b=45))
+fig.show()
+```
+
+* Other snapshot-based ROMs: **reduced basis** method, **auto-encoders** (non-linear, Part 4) [@madayReducedBasisElementMethod2002;@tomasettoLatentFeedbackControl2025]
+
+## Can we skip the snapshots? The PGD idea {auto-animate=true}
+
+* The **Proper Generalised Decomposition** [@ladevezeFamilleDalgorithmesMecanique1985;@chinestaShortReviewModel2011] builds the ROM **directly from the equations**, without prior simulations
+* The solution is sought for **all parameter values at once**, as a function of space **and** parameters: $\vect{u}\left(\textcolor{Blue}{\vect{x}}, \textcolor{LGreen}{\mu_1, \dots, \mu_\beta}\right)$
+* Stored naively: a gigantic table. $10\,000$ nodes × $1000$ values for each of 2 parameters = $10^{10}$ numbers
+
+::: {data-id="pgd"}
+
+![](Schemes/PGD_3D_cube.svg){width="100%" fig-align="center"}
+
+:::
+
+## Can we skip the snapshots? The PGD idea {auto-animate=true visibility="uncounted"}
+
+* **Separate** the variables: a sum of products of simple functions
+$$ \vect{u}\left(\textcolor{Blue}{\vect{x}}, \textcolor{LGreen}{\mu_1, \dots, \mu_\beta}\right) \approx \sum_{i=1}^{m} \textcolor{Blue}{\overline{\vect{u}}_i(\vect{x})}\; \textcolor{LGreen}{\lambda_i^1(\mu_1) \cdots \lambda_i^\beta(\mu_\beta)} $$
+  * [space modes]{style="color: rgb(58, 70, 245);"}: deformation patterns; [parameter modes]{style="color: rgb(62, 128, 102);"}: how much of each pattern for a given parameter value
+* From $10^{10}$ to about $6 \times 10^4$ numbers; modes are added **one at a time** (greedy) until the solution stops improving
+
+::: {data-id="pgd"}
+
+![](Schemes/PGD_3D.svg){width="100%" fig-align="center"}
+
+:::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+**Greedy enrichment**: with $\vect{u}_{m-1}$ known, find the new mode by minimising the parametric energy
+$$ \big(\overline{\vect{u}}_m, \{\lambda_m^j\}\big) = \argmin \int_{\mathcal{B}} E_p\Big(\vect{u}_{m-1} + \overline{\vect{u}}_m(\vect{x})\prod_{j=1}^{\beta}\lambda_m^j(\mu_j)\Big)\,\mathrm{d}\mu $$
+Classical PGD: alternating directions (fix all but one function, solve a small problem, iterate to a fixed point). Stop when the energy decrease (or residual) stagnates. Storage: $m\big(N + \sum_j N_{\mu}^j\big)$ instead of $N\prod_j N_\mu^j$.
+
+</details>
+:::
+
+## Comparing surrogate approaches
+
+| | Kriging | POD (snapshots) | PGD (a priori) | Neural networks (Part 4) |
+|:----------------|:------------:|:------------:|:------------:|:------------:|
+| Output | a few numbers | whole field | whole field | numbers or fields |
+| Offline need | 10–100 sims | 50–1000 sims | equations only | 10³–10⁵ sims (or equations) |
+| Uses the physics | no | yes (if projected) | **yes** | no (unless physics-informed) |
+| Uncertainty | **built in** | no | via **sensitivities** (autodiff), fast sampling | no (usually) |
+| Interpretable | yes | **modes** | **modes** | **rarely** |
+| Many parameters | ≲ 20 | moderate | **good** | **good** |
+
+: {tbl-colwidths="[20,20,20,20,20]"}
+
+::: {.fragment}
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+* No universal winner: the choice depends on the **question**, the **data** and the **number of parameters**
+* Each method is strong on different axes (score 1 to 3, right)
+
+:::
+
+::: {.column width="55%"}
+
+```{python}
+crit = ["whole field", "few simulations", "uses physics", "uncertainty", "interpretable", "many parameters"]
+sc = {"Kriging": [1, 3, 1, 3, 3, 1], "POD": [3, 1, 2, 1, 2, 2], "PGD": [3, 3, 3, 2, 2, 3], "Neural net": [2, 1, 1, 1, 1, 3]}
+fig = go.Figure()
+for (n, v), c in zip(sc.items(), [TEAL, NAVY, PINK, ORANGE]):
+    fig.add_trace(go.Scatterpolar(r=v + v[:1], theta=crit + crit[:1], name=n, line=dict(color=c, width=2.5)))
+style(fig, None, 250, None, None, legend=dict(orientation="v", x=1.02, y=0.5, font=dict(size=12)))
+fig.update_layout(polar=dict(radialaxis=dict(range=[0, 3], showticklabels=False), angularaxis=dict(tickfont=dict(size=11))), margin=dict(l=70, r=10, t=20, b=20))
+fig.show()
+```
+
+:::
+
+::::
+
+:::
+
+## Summary of Part 3
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Take-home messages
+:::
+
+::: {.mybox-body}
+
+* Inverse problems and data assimilation need the forward model to run **thousands of times** → it must be **fast**
+* **Surrogates**: do the heavy work **offline once**, evaluate **online in milliseconds**
+* **Kriging**: few simulations, gives **uncertainty**, for a few outputs
+* **POD**: a few **modes** extracted from snapshots describe whole fields
+* **PGD**: builds the modes **from the equations**, for all parameters at once
+* Every surrogate is valid **only in its training domain**
+
+:::
+
+::::
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Discussion
+:::
+
+::: {.mybox-body}
+
+* Which **nomograms / charts** do you use daily? What are their validity limits?
+* A surrogate trained on adults is applied to a child: what could go wrong?
+* What **speed** would you need for your clinical question: seconds, minutes, overnight?
+
+:::
+
+::::
+
+* **Next**: neural networks, black boxes and hybrid models → **Part 4**
+
+:::
+
+::::

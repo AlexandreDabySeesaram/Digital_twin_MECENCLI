@@ -1,0 +1,1227 @@
+# Part 1 · Simulation: from engineering to medicine {.part-slide}
+
++--------------------------------------------------------------+
+|  1. **What is a model?**                                     |
++--------------------------------------------------------------+
+|  2. **Simulation was born in engineering**                   |
++--------------------------------------------------------------+
+|  3. **Simulation enters medicine: towards digital twins**    |
++--------------------------------------------------------------+
+|  4. **The finite element method, the big picture**           |
++--------------------------------------------------------------+
+|  5. **Limits: cost, uncertainty, trust**                     |
++--------------------------------------------------------------+
+
+{{< include Template/course_macros.qmd >}}
+
+```{python}
+import numpy as np
+import plotly.graph_objects as go
+from course_style import *
+```
+
+
+# 1. What is a model? {.part-slide}
+
+## A model is a simplified representation of reality
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* A **model** keeps what matters for a question and drops the rest
+* You already used many in high-school physics, all *wrong* but useful:
+  * **No air friction**: perfect for a steel ball dropped from 2 m, useless for a feather
+  * **Point mass**: fine for the orbit of the Earth, not for its tides
+  * **Small-angle pendulum** ($\sin\theta \approx \theta$): fine up to about 15°
+  * **Ideal gas**: fine for air in the lungs, not for a pressurised gas cylinder
+* There is no "true" model, only models **adapted to a question**
+
+**Example: the pendulum.** The model ignores the angle; the real period grows with it.
+
+```{python}
+th = np.linspace(0.5, 60, 120)                    # release angle (deg)
+kk = np.sin(np.radians(th) / 2)
+a0, b0 = np.ones_like(kk), np.sqrt(1 - kk ** 2)
+for _ in range(10):                               # arithmetic-geometric mean -> exact period
+    a0, b0 = (a0 + b0) / 2, np.sqrt(a0 * b0)
+T0 = 2 * np.pi * np.sqrt(1.0 / 9.81)              # 1 m pendulum (s)
+fig = go.Figure()
+fig.add_vrect(x0=0, x1=15, fillcolor=TEAL, opacity=0.08, line_width=0)
+fig.add_trace(go.Scatter(x=th, y=np.full_like(th, T0), name="model: sin θ ≈ θ", line=dict(color=TEAL, dash="dash", width=3)))
+fig.add_trace(go.Scatter(x=th, y=T0 / a0, name="real 1 m pendulum", line=dict(color=PINK, width=3)))
+fig.add_annotation(x=7.5, y=T0 * 1.055, text="model valid<br>(error < 0.5 %)", showarrow=False, font=dict(color=TEAL, size=13))
+style(fig, None, 225, "Release angle (°)", "Period (s)")
+fig.update_layout(margin=dict(l=55, r=10, t=40, b=45))
+fig.show()
+```
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+A good model is
+:::
+
+::: {.mybox-body}
+
+* **Relevant**: answers the clinical question
+* **Predictive**: says something we did not put in
+* **Validated**: compared against reality
+* **Honest about uncertainty**: says how sure it is
+* **Affordable**: gives the answer in time
+
+:::
+
+::::
+
+![](Figures/Course/pendulum.svg){.nostretch width="100%"}
+
+::: {.fragment}
+
+> *"All models are wrong, but some are useful."* G. Box [@boxScienceStatistics1976]
+
+:::
+
+:::
+
+::::
+
+## Two families of models
+
+![](Figures/Course/model_spectrum.svg){.nostretch width="90%" fig-align="center"}
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Data-driven (statistical) models
+:::
+
+::: {.mybox-body}
+
+* Learn **correlations** from many past patients
+* *Example*: a risk score, an AI that flags a nodule on a CT
+* [Good at what was seen before]{.positive}
+* [No explanation of *why*; can fail silently on new cases]{.important}
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Mechanistic (physics-based) models
+:::
+
+::: {.mybox-body}
+
+* Encode **causes**: laws of physics and physiology
+* *Example*: how the lung deforms under a given pressure
+* [Can explore situations never observed (*what if?*)]{.positive}
+* [Need parameters, and are often **slow** to compute]{.important}
+
+:::
+
+::::
+
+:::
+
+::::
+
+* This course: mechanistic models, and how **data** and **AI** help them.
+
+## A model in one line
+
+:::: {.columns}
+
+::: {.column width="45%"}
+
+* Whatever the field, a model is a **function**:
+$$ \vect{y} = \mathcal{M}(\vect{c};\, \boldsymbol{\mu}) $$
+  * $\vect{c}$: **conditions** (inputs) we impose or know: loads, pressures, doses, ventilator settings
+  * $\boldsymbol{\mu}$: **parameters**: properties of *this* system (stiffness, resistance, insulin sensitivity...)
+  * $\vect{y}$: **outputs** we predict, and that can be compared with **observations**
+* **Simulation** (forward problem): given $\vect{c}$ and $\boldsymbol{\mu}$, compute $\vect{y}$
+* **Estimation** (inverse problem, backward): given $\vect{c}$ and observed $\vect{y}_{\text{obs}}$, find the $\boldsymbol{\mu}$ that explains them (Part 2)
+
+:::
+
+::: {.column width="55%"}
+
+| Model | Conditions $\vect{c}$ | Parameters $\boldsymbol{\mu}$ | Outputs $\vect{y}$ |
+|:--------------|:-----------|:-----------|:-----------|
+| Spring | force $F$ | stiffness $k$ | stretch $\Delta x = F/k$ |
+| Ventilated lung (0D) | flow $\dot V$, volume $V$ | resistance $R$, compliance $C$ | airway pressure $P = R\dot V + V/C + \text{PEEP}$ (PEEP: positive end-expiratory pressure) |
+| Arteries (Windkessel) | cardiac output $Q(t)$ | $R$, $C$ | arterial pressure $P(t)$ |
+| Glucose–insulin | meals, insulin doses | insulin sensitivity... | glucose $G(t)$ |
+| FE (finite element) lung (3D) | pleural pressure, gravity | regional stiffness... | displacement **field** $\vect{u}(\vect{x})$ |
+
+: {tbl-colwidths="[22,26,26,26]"}
+
+* The rest of the course: how to **compute** $\mathcal{M}$ (Part 1), **find** $\boldsymbol{\mu}$ (Part 2), and make $\mathcal{M}$ **fast** (Parts 3–4)
+
+:::
+
+::::
+
+## The ingredients of a mechanical model
+
+:::: {.columns}
+
+::: {.column width="42%"}
+
+![Any organ, any structure: the same five ingredients](Figures/Course/body_ingredients.svg){width="78%" fig-align="center"}
+
+::: {.fragment fragment-index=6}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Key message
+:::
+
+::: {.mybox-body}
+
+* Item 2 is universal; items 1, 3, 4 and 5 are **where the patient comes in**.
+
+:::
+
+::::
+
+:::
+
+:::
+
+::: {.column width="58%"}
+
+::: {.fragment .tightfrag fragment-index=1}
+
+1. **Geometry**: the shape $\Omega$ of the organ (from CT, MRI (magnetic resonance imaging), ultrasound)
+
+:::
+
+::: {.fragment .tightfrag fragment-index=2}
+
+2. **Conservation law**: *universal*, the same for a bridge and for a lung. Same structure as for **heat**:
+   $$
+   \begin{aligned}
+   \text{Heat:}\quad \underbrace{\rho c\,\dfrac{\partial T}{\partial t}}_{\text{stored}} + \underbrace{\operatorname{div}\vect{q}}_{\text{flowing out}} &= \underbrace{s}_{\text{produced}} \\[0.8em]
+   \text{Forces (at rest):}\quad \underbrace{\operatorname{div}\boldsymbol{\sigma}}_{\text{internal forces}} + \underbrace{\vect{f}}_{\text{gravity...}} &= \vect{0}
+   \end{aligned}
+   $$
+   "What leaves a small piece is balanced by what is produced or applied inside it"
+
+:::
+
+::: {.fragment .tightfrag fragment-index=3}
+
+3. **Behaviour (constitutive) law**: how *this material* responds
+   $$
+   \vect{q} = -k\,\nabla T \;\;\text{(Fourier)} \qquad\qquad \boldsymbol{\sigma} = E\,\boldsymbol{\varepsilon} \;\;\text{(Hooke, like a spring)}
+   $$
+   stiff or soft, elastic or viscous, healthy or fibrotic
+
+:::
+
+::: {.fragment .tightfrag fragment-index=4}
+
+4. **Boundary conditions and loads**: $\vect{u} = \vect{0}$ where the organ is attached, $\boldsymbol{\sigma}\,\vect{n} = -p\,\vect{n}$ where a pressure $p$ acts
+
+:::
+
+::: {.fragment .tightfrag fragment-index=5}
+
+5. **Parameters**: the numbers inside the laws ($E$, $k$, $p$...). **Specific to each patient**
+
+:::
+
+:::
+
+::::
+
+## The simplest mechanical model: a spring (0D)
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* Pull on a spring with force $F$ (N), it stretches by $\Delta x$ (m):
+$$ F = k \, \Delta x $$
+* $k$ (N/m) is the **stiffness**, a **parameter** of the model
+* A **0D model** (zero-dimensional): **no space**, the whole object is summarised by one number per quantity
+  * Measure $F$ and $\Delta x$ → deduce $k$ (this is already an *inverse problem*, Part 2)
+  * Know $k$ → predict $\Delta x$ for any $F$ (a *forward problem*)
+
+::: {.fragment}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+You already use this model
+:::
+
+::: {.mybox-body}
+
+* **Respiratory compliance**: $C = \Delta V / \Delta P$ on a ventilator
+* **Arterial compliance**, **elastance** of the ventricle
+* These are "springs" describing a whole organ with **one number**
+
+:::
+
+::::
+
+:::
+
+:::
+
+::: {.column width="50%"}
+
+```{python}
+P = np.linspace(0, 30, 100)
+fig = go.Figure()
+for C, col, name in [(0.06, TEAL, "Healthy, C = 60 mL/cmH₂O"), (0.025, RED, "Stiff (fibrosis/ARDS), C = 25 mL/cmH₂O")]:
+    fig.add_trace(go.Scatter(x=P, y=1000 * C * P, mode="lines", line=dict(color=col, width=3), name=name))
+style(fig, 520, 400, "Driving pressure ΔP (cmH₂O)", "Volume above PEEP (mL)")
+fig.show()
+```
+
+:::
+
+::::
+
+## From the spring to the organ
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* From **0D** to **3D**: a single number is fine for a **global** quantity... but a real organ is:
+  * **Complex in shape**: lobes, fissures, airways, vessels
+  * **Heterogeneous**: fibrotic patches next to healthy tissue
+  * **Non-linear**: tissue stiffens as it stretches; large deformations
+  * **Coupled**: air, blood, tissue, rib cage, diaphragm
+* We need the response **at every point** $(x, y, z)$ of the organ, not just one number: a **3D model**
+
+::: {.fragment}
+
+* The laws are known, but there is **no formula** for the solution on a real geometry
+  * → we need a **computer** and an **approximation** method: the **finite element method (FEM)**
+
+:::
+
+:::
+
+::: {.column width="45%"}
+
+![Regional heterogeneity: fibrotic and healthy regions [@peyrautQuantificationDincertitudesPour2024a]](Figures/fibrosed.png){width="95%"}
+
+:::
+
+::::
+
+# 2. Simulation was born in engineering {.part-slide}
+
+## A short history of numerical simulation
+
+:::: {.columns}
+
+::: {.column width="60%"}
+
+* **1940s**: first electronic computers, built for ballistics and nuclear physics
+* **1943**: R. Courant proposes to approximate a solution piece by piece on small triangles [@courantVariationalMethodsSolution1943]
+* **1956**: engineers at Boeing compute aircraft wings as an assembly of small elements [@turnerStiffnessDeflectionAnalysis1956]
+* **1960**: R. Clough coins the name **"finite element"**
+* **1970s**: general-purpose software (NASTRAN, "NASA Structural Analysis", at NASA, the US space agency, then commercial codes)
+* **1980s–90s**: virtual crash tests in the car industry; aircraft designed almost entirely on computers
+* **Today**: every bridge, car, plane, nuclear plant and **medical device** is simulated before being built
+
+:::
+
+::: {.column width="40%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Why engineers adopted it
+:::
+
+::: {.mybox-body}
+
+* Physical tests are **expensive, slow, sometimes impossible** (a crash, an earthquake, a reactor accident)
+* Simulation lets us **explore many designs** before building one
+* It gives access to **invisible quantities**: stress *inside* a material
+
+:::
+
+::::
+```{python}
+import matplotlib.tri as mtri
+pts = [(0.0, 0.0)] + [(r * np.cos(t), r * np.sin(t)) for i, r in enumerate(np.linspace(0.2, 1, 5), 1)
+                      for t in np.linspace(0, 2 * np.pi, 6 * i, endpoint=False) + 0.3 * i]
+px, py = np.array(pts).T
+tr = mtri.Triangulation(px, py)
+nN = px.size; Kc = np.zeros((nN, nN)); Fc = np.zeros(nN)
+for t in tr.triangles:                           # linear triangles, -Laplace(u) = 1, u = 0 on the rim
+    xy = np.c_[px[t], py[t]]
+    B = np.array([[xy[1, 1] - xy[2, 1], xy[2, 1] - xy[0, 1], xy[0, 1] - xy[1, 1]], [xy[2, 0] - xy[1, 0], xy[0, 0] - xy[2, 0], xy[1, 0] - xy[0, 0]]])
+    A2 = abs(np.linalg.det(np.c_[np.ones(3), xy])); Kc[np.ix_(t, t)] += B.T @ B / (2 * A2); Fc[t] += A2 / 6
+rim = np.hypot(px, py) > 0.99; fr = ~rim; uc = np.zeros(nN)
+uc[fr] = np.linalg.solve(Kc[np.ix_(fr, fr)], Fc[fr])
+xf = np.linspace(-1, 1, 161); XF, YF = np.meshgrid(xf, xf)
+zf = mtri.LinearTriInterpolator(tr, uc)(XF, YF)
+ex, ey = [], []
+for t in tr.triangles:
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        ex += [px[t[a]], px[t[b]], None]; ey += [py[t[a]], py[t[b]], None]
+fig = go.Figure(go.Heatmap(x=xf, y=xf, z=np.where(zf.mask, np.nan, zf.data), colorscale=[[0, "#ffffff"], [0.5, "#c9cdfd"], [1, PINK]], showscale=False, hoverinfo="skip"))
+fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", line=dict(color=NAVY, width=0.8), opacity=0.5, hoverinfo="skip", showlegend=False))
+style(fig, None, 250)
+fig.update_xaxes(visible=False); fig.update_yaxes(visible=False, scaleanchor="x")
+fig.update_layout(margin=dict(l=0, r=0, t=30, b=0), title=dict(text=f"Courant's idea: a field built piece by piece on {len(tr.triangles)} triangles", font=dict(size=14), x=0.5))
+fig.show()
+```
+
+:::
+
+::::
+
+## The test pyramid: simulation replaces (part of) testing
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+![The certification pyramid in aeronautics: few tests on full structures, many on small samples, simulation in between](Figures/EFs.png){width="95%"}
+
+:::
+
+::: {.column width="45%"}
+
+* **Bottom**: thousands of tests on small samples → **material laws** and their **parameters**
+* **Middle**: components and sub-structures, simulated and tested
+* **Top**: very few tests on the complete aircraft
+* Simulation **links the levels**: it is trusted because it was **validated** at each step
+
+::: {.fragment}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Medical analogy
+:::
+
+::: {.mybox-body}
+
+* Cells and tissue samples → organ → patient
+* *In vitro* → animal → clinical trial... and now ***in silico*** trials
+
+:::
+
+::::
+
+:::
+
+:::
+
+::::
+
+## What simulation brings
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Understand
+:::
+
+::: {.mybox-body}
+
+* See what cannot be measured: stresses, strains, internal flows
+* Test **hypotheses** on mechanisms (e.g. does stiffening drive fibrosis progression?)
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Predict
+:::
+
+::: {.mybox-body}
+
+* Forecast the response to a load, a disease evolution, a treatment
+
+:::
+
+::::
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Design and optimise
+:::
+
+::: {.mybox-body}
+
+* Choose the best shape, material, setting among thousands **without building them**
+* Stents, valves, prostheses, ventilator settings, surgical plans
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Ask "what if?"
+:::
+
+::: {.mybox-body}
+
+* What if the tissue was stiffer? What if we resect this lobe? What if PEEP (positive end-expiratory pressure) was 12 cmH₂O instead of 8 cmH₂O?
+* The model is a **safe playground**: no risk for the patient
+
+:::
+
+::::
+
+:::
+
+::::
+
+# 3. Simulation enters medicine {.part-slide}
+
+## From engineering to the clinic
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* **1970s**: first finite element models of **bones** and **orthopaedic implants**
+* **1990s**: blood flow simulation in arteries; the **Physiome** project
+* **2000s**: European **Virtual Physiological Human** initiative; patient-specific heart models
+* **2008**: the US FDA accepts a **diabetes simulator** instead of animal trials for testing insulin control algorithms [@kovatchevSilicoPreclinicalTrials2009]
+* **2014**: FDA clearance of **FFR-CT** (fractional flow reserve computed from CT images): blood flow simulated from a coronary CT replaces an invasive pressure wire for many patients [@taylorComputationalFluidDynamics2013]
+* **2018 / 2023**: standards and FDA guidance on the **credibility** of simulations used for medical devices [@asmeVV402018]
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Why it took longer than in engineering
+:::
+
+::: {.mybox-body}
+
+* Living tissue is **complex**: soft, non-linear, active, growing, remodelling
+* **Every patient is different**: no two lungs have the same shape or stiffness
+* We can **only measure indirectly** (images, pressures), non-invasively
+* **Validation** is ethically and practically harder
+* Clinical decisions need answers **in minutes**, not days
+
+:::
+
+::::
+
+:::
+
+::::
+
+```{python}
+eng = [(1943, "1943 Courant:<br>triangles", 1), (1956, "1956 Boeing<br>wings", 1), (1960, "1960 \"finite<br>element\"", 2), (1970, "1970<br>NASTRAN", 1), (1990, "1990 virtual<br>crash tests", 1)]
+med = [(1972, "1970s bones,<br>implants", 1), (1995, "1990s blood flow,<br>Physiome", 1), (2007, "2007 Virtual<br>Human initiative", 2), (2008, "2008 diabetes<br>simulator (FDA)", 3), (2014, "2014 FFR-CT<br>cleared", 1), (2018, "2018 credibility<br>standard", 2)]
+fig = go.Figure()
+for yv, ev, col, name, sg in ((1, eng, TEAL, "Engineering", -1), (0, med, PINK, "Medicine", 1)):
+    fig.add_shape(type="line", x0=1938, x1=2024, y0=yv, y1=yv, line=dict(color=col, width=3), layer="below")
+    fig.add_trace(go.Scatter(x=[e[0] for e in ev], y=[yv] * len(ev), mode="markers", marker=dict(color=col, size=13), hoverinfo="x"))
+    for x, lab, lev in ev:
+        fig.add_annotation(x=x, y=yv, text=lab, showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor="lightgray", ax=0, ay=sg * (12 + 37 * (lev - 1)),
+                           yanchor="bottom" if sg < 0 else "top", font=dict(size=12, color=NAVY))
+    fig.add_annotation(x=1937, y=yv, text=f"<b>{name}</b>", showarrow=False, xanchor="right", font=dict(color=col, size=14))
+fig.add_annotation(x=1985, y=0.5, ax=1960, ay=0.5, xref="x", yref="y", axref="x", ayref="y", text="", showarrow=True, arrowhead=0, arrowwidth=1.5, arrowcolor=GREY)
+fig.add_annotation(x=1972.5, y=0.5, text="about 30 years", showarrow=False, yshift=10, font=dict(color=GREY, size=13))
+style(fig, None, 270)
+fig.update_yaxes(visible=False, range=[-1.85, 2.35]); fig.update_xaxes(range=[1918, 2026], visible=False)
+fig.update_layout(showlegend=False, margin=dict(l=10, r=10, t=5, b=5))
+fig.show()
+```
+
+## Example: the Living Heart
+
+:::: {.columns}
+
+::: {.column width="38%"}
+
+* A **whole human heart** simulated from physics: anatomy, muscle fibres, electrical activation, contraction, blood flow
+* Used to **test devices** (stents, valves, pacemaker leads) and **plan treatments** before touching a patient
+* Basis of FDA (US Food and Drug Administration) projects on ***in silico*** evidence and virtual patients
+
+::: {.fragment}
+
+* Is it a **digital twin**? Not yet: it is a **generic** heart, not *this* patient's. Let's see what is missing.
+
+:::
+
+:::
+
+::: {.column width="62%"}
+
+![Living Heart Model (Dassault Systèmes)](Figures/LivingJeart.jpg){.nostretch width="100%"}
+
+:::
+
+::::
+
+## What is a digital twin?
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+![](Figures/Course/dt_loop.svg){width="100%"}
+
+:::
+
+::: {.column width="45%"}
+
+* Concept from manufacturing and aerospace [@grievesDigitalTwinMitigating2017]
+* A **virtual representation** of a **specific** physical object, that
+  * is **personalised** with data from that object,
+  * is **updated** as new data arrive,
+  * is used to **predict** and to **support decisions**,
+  * and comes with an estimate of its **uncertainty** [@nasemDigitalTwins2024]
+* In medicine: **one twin per patient** [@corral-aceroDigitalTwinEnable2020]
+
+:::
+
+::::
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+The loop in one line
+:::
+
+::: {.mybox-body}
+
+$$
+\underbrace{\vect{y}_{\text{obs}}(t)}_{\text{patient data}}
+\;\longrightarrow\;
+\underbrace{\hat{\boldsymbol{\mu}}(t)}_{\text{personalise}}
+\;\longrightarrow\;
+\underbrace{\vect{y}_{\text{pred}} = \mathcal{M}\big(\vect{c};\, \hat{\boldsymbol{\mu}}(t)\big)}_{\text{predict "what if" for several } \vect{c}}
+\;\longrightarrow\;
+\underbrace{\vect{c}^{\,\text{chosen}}}_{\text{decide}}
+\;\longrightarrow\; \text{patient}
+$$
+
+:::
+
+::::
+
+## Model, shadow or twin?
+
+Classification by the **direction of data flow** [@kritzingerDigitalTwinManufacturing2018]
+
+| | Patient → model | Model → patient | Example |
+|:----------------|:------------:|:------------:|:-------------------------------------------|
+| **Digital model** | manual, once | manual | a generic lung model, a textbook simulation |
+| **Digital shadow** | automatic, continuous | manual | a model tracking the patient on a monitor, the doctor decides |
+| **Digital twin** | automatic, continuous | automatic / decision support | a closed-loop insulin pump; a ventilator adapting its settings |
+
+: {tbl-colwidths="[18,16,16,50]"}
+
+![](Figures/Course/model_shadow_twin.svg){.nostretch width="88%" fig-align="center"}
+
+::: {.fragment}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+In practice
+:::
+
+::: {.mybox-body}
+
+* Most "medical digital twins" today are **patient-specific models** or **shadows**: the clinician stays in the loop (and should)
+* The word is used loosely: always ask **what is personalised, how often it is updated, and how fast** it answers
+
+:::
+
+::::
+
+:::
+
+## Digital twins and patient-specific models already in use
+
+| Domain | Example | What is personalised | Status |
+|:-------------|:--------------------------------------|:-----------------------|:-----------------|
+| **Coronary disease** | FFR-CT: blood flow simulated from coronary CT [@taylorComputationalFluidDynamics2013] | artery geometry, flow resistances | FDA-cleared, routine use |
+| **Diabetes** | Hybrid closed-loop insulin delivery (model predictive control) [@hovorkaNonlinearModelPredictive2004] | glucose dynamics, updated every 5 min | commercial, widely used |
+| **Anaesthesia** | Target-controlled infusion of propofol / remifentanil | pharmacokinetic compartments (weight, age...) | routine for decades |
+| **Drug dosing** | Bayesian dosing software (e.g. vancomycin) | clearance from measured drug levels | in clinical use |
+| **Arrhythmia** | Virtual heart to plan ablation of ventricular tachycardia [@prakosaPersonalizedVirtualheartTechnology2018] | scar geometry from MRI, electrophysiology | clinical studies, commercial planning tools |
+| **Structural heart** | Simulation of valve / occluder implantation (TAVI: transcatheter aortic valve implantation; left atrial appendage) | anatomy from CT, device mechanics | commercial planning tools |
+| **Imaging trials** | VICTRE (Virtual Imaging Clinical Trial for Regulatory Evaluation): an entire imaging trial run on virtual patients [@badanoEvaluationDigitalBreast2018] | virtual breast phantoms | accepted by FDA as evidence |
+| **Device design** | Living Heart Project: shared heart model for industry and FDA [@baillargeonLivingHeartProject2014] | population, not individual | used in device development |
+
+: Not all of these are "full" digital twins in the strict sense: most are **patient-specific models** or **digital shadows** {tbl-colwidths="[15,40,25,20]"}
+
+## A lung digital twin: from images to a patient-specific model
+
+![](Figures/Course/dt_pipeline.svg){.nostretch width="88%" fig-align="center"}
+
+* **Images** (CT at several breathing states) → **segmentation** → **mesh** of the patient's lungs
+* A **mechanical model** with a few **parameters** $\{\mu_i\}$: tissue stiffness, pleural pressure, gravity direction...
+* **Personalisation**: find the $\{\mu_i\}$ that reproduce the observed breathing motion
+
+# 4. The finite element method: the big picture {.part-slide}
+
+## The problem: infinitely many unknowns
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* The laws of mechanics hold **at every point** of the organ
+* The unknown is a **field**: the displacement $\vect{u}(\vect{x})$ of every point $\vect{x}$ of the lung
+  * Infinitely many points → **infinitely many unknowns**
+* A computer can only handle a **finite** list of numbers
+
+::: {.fragment}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+The FEM idea in one sentence
+:::
+
+::: {.mybox-body}
+
+* **Cut** the organ into many small, simple pieces (**elements**), describe the field in each piece with **a few numbers**, and **assemble** the pieces.
+
+:::
+
+::::
+
+* "Divide and conquer", like **voxels** in a CT image or **pixels** in a photo
+
+:::
+
+:::
+
+::: {.column width="45%"}
+
+![A lung simulated with the finite element method: the thin lines are the elements](Figures/Movies/cover_lung_logo_HD.mp4){height="440" loop="true" autoplay=true muted=true fig-align="center"}
+
+:::
+
+::::
+
+## Step 1: the mesh (discretisation of the geometry)
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+![A finite element mesh: thousands of small tetrahedra](Figures/3D_example_BiAngle.svg){width="90%"}
+
+:::
+
+::: {.column width="45%"}
+
+* The geometry is filled with **elements**: triangles, tetrahedra, hexahedra
+* The corners of the elements are the **nodes**
+* For an organ: the mesh is built from the **segmented images**
+* Typical sizes:
+  * 10 000 to 10 000 000 nodes
+  * 3 unknowns per node in 3D (displacement in x, y, z)
+
+::: {.fragment}
+
+* **Finer mesh** → better description, but **more unknowns** → more computing time
+
+:::
+
+:::
+
+::::
+
+## Step 2a: shape functions, the building blocks
+
+:::: {.columns}
+
+::: {.column width="60%"}
+
+```{python}
+from plotly.subplots import make_subplots
+x = np.linspace(0, 1, 600)
+f = lambda s: np.sin(2.5 * np.pi * s) * np.exp(-1.2 * s) + 0.8 * s
+xn = np.linspace(0, 1, 6)
+un = f(xn)
+hl = 2  # highlighted node
+fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.12,
+                    subplot_titles=("① the tents Nᵢ(x): fixed shapes, 1 at their node", "② scale each tent by uᵢ, then add them up"))
+for i, xi in enumerate(xn):
+    hat = np.clip(1 - np.abs(x - xi) * (len(xn) - 1), 0, None)
+    col = PINK if i == hl else TEAL
+    fig.add_trace(go.Scatter(x=x, y=hat, mode="lines", line=dict(color=col, width=3 if i == hl else 2),
+                             fill="tozeroy", fillcolor="rgba(218,59,247,0.18)" if i == hl else "rgba(58,70,245,0.06)",
+                             name="Nᵢ(x)", showlegend=False), row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=un[i] * hat, mode="lines", line=dict(color=col, width=2 if i == hl else 1.5, dash="dot"),
+                             showlegend=False), row=2, col=1)
+fig.add_trace(go.Scatter(x=x, y=np.interp(x, xn, un), mode="lines", line=dict(color=NAVY, width=4), name="Sum = u_h(x)"), row=2, col=1)
+fig.add_trace(go.Scatter(x=xn, y=un, mode="markers", marker=dict(size=10, color=NAVY), name="Nodal values uᵢ"), row=2, col=1)
+fig.add_annotation(x=xn[hl], y=1.12, text=f"N<sub>{hl+1}</sub>", showarrow=False, font=dict(color=PINK, size=16), row=1, col=1)
+fig.add_annotation(x=xn[hl], y=un[hl], ax=40, ay=-35, text=f"u<sub>{hl+1}</sub> × N<sub>{hl+1}</sub>",
+                   font=dict(color=PINK, size=15), arrowcolor=PINK, row=2, col=1)
+style(fig, 620, 500)
+fig.update_layout(legend=dict(orientation="h", x=0.5, y=-0.2, xanchor="center", yanchor="top"))
+fig.update_yaxes(title_text="Nᵢ (no unit)", range=[0, 1.3], row=1, col=1)
+fig.update_yaxes(title_text="Displacement (mm)", row=2, col=1)
+fig.update_xaxes(title_text="Position along the organ, x/L (no unit)", row=2, col=1)
+fig.update_annotations(font_size=15)
+fig.show()
+```
+
+:::
+
+::: {.column width="40%"}
+
+* Each node carries a **"tent"** $N_i$: equal to 1 at its node, 0 at all the others
+* Scale each tent by the nodal value $u_i$ and **add them up**
+* The same idea works in 2D (pyramids on triangles) and 3D (tetrahedra)
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Why this is clever
+:::
+
+::: {.mybox-body}
+
+* The unknowns $u_i$ have a **physical meaning**: the displacement of a point
+* Each tent is **local**: a node only talks to its neighbours
+* → **interpretable**, and the computer works with **sparse** tables
+
+:::
+
+::::
+
+:::
+
+::::
+
+## Step 2b: interpolation (describing the field with a few numbers)
+
+:::: {.columns}
+
+::: {.column width="40%"}
+
+* We only keep the values of the field **at the nodes**: $u_1, u_2, \dots, u_N$
+* Between nodes, we **interpolate**: simple shapes (straight lines, planes) joining the nodal values
+* Written as a **weighted sum**:
+$$ u_h(x) = \sum_{i=1}^{N} u_i \, N_i(x) $$
+  * $N_i$: **shape functions** (the "tents" of the previous slide)
+  * $u_i$: nodal values, **the unknowns**
+* **Move the slider**: more elements → closer to the true field
+
+:::
+
+::: {.column width="60%"}
+
+```{python}
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=x, y=f(x), mode="lines", line=dict(color=NAVY, width=3), name="True field"))
+Ns = [2, 3, 4, 6, 8, 12, 16, 32]
+for N in Ns:
+    xn = np.linspace(0, 1, N + 1)
+    fig.add_trace(go.Scatter(x=xn, y=f(xn), mode="lines+markers", line=dict(color=PINK, width=3),
+                             marker=dict(size=9, color=TEAL), name=f"FE approximation ({N} elements)"))
+style(fig, 640, 440, "Position along the organ, x/L (no unit)", "Displacement (mm)")
+add_slider(fig, Ns, 1, always_visible=1, prefix="Number of elements: ", active=2)
+fig.show()
+```
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+**Shape functions** (linear "tents"), with nodes $x_j$:
+$$ N_i(x_j) = \delta_{ij}, \qquad \sum_i N_i(x) = 1, \qquad u_h(x_j) = u_j $$
+**Approximation error** for elements of size $h$ and polynomial degree $p$ (smooth $u$):
+$$ \| u - u_h \|_{L^2} \le C\, h^{p+1}\, |u|_{H^{p+1}}, \qquad \| \nabla(u - u_h) \|_{L^2} \le C\, h^{p}\, |u|_{H^{p+1}} $$
+Linear elements ($p=1$): halving $h$ divides the error by 4.
+
+</details>
+:::
+
+## Step 3: from physical laws to a (big) system of equations
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+* Write the balance of forces for each node, using the interpolation
+* Each element behaves like a **small network of springs** between its nodes
+* Assembling all elements gives one system:
+$$ \matrice{K} \, \vect{U} = \vect{F} $$
+  * $\vect{U}$: list of all nodal displacements (the unknowns)
+  * $\vect{F}$: applied forces (pressure, gravity)
+  * $\matrice{K}$: **stiffness matrix**, built from geometry + material **parameters**
+* Same structure as $F = k\,\Delta x$... with millions of springs
+
+```{python}
+ne6 = 12; nn6 = ne6 + 1; Ksp = np.zeros((nn6 * nn6, nn6 * nn6))
+for ey in range(ne6):
+    for ex in range(ne6):
+        n0, n1, n2, n3 = ey * nn6 + ex, ey * nn6 + ex + 1, (ey + 1) * nn6 + ex + 1, (ey + 1) * nn6 + ex
+        for t in ((n0, n1, n2), (n0, n2, n3)):
+            Ksp[np.ix_(t, t)] += 1
+nz = Ksp != 0
+fig = go.Figure(go.Heatmap(z=nz.astype(float)[::-1], colorscale=[[0, "white"], [1, TEAL]], showscale=False, hoverinfo="skip"))
+style(fig, None, 250)
+fig.update_xaxes(visible=False); fig.update_yaxes(visible=False, scaleanchor="x")
+fig.update_layout(margin=dict(l=0, r=0, t=30, b=0), title=dict(text=f"K for a 12 × 12 × 2 triangle mesh: {nz.shape[0]} unknowns, {100 * (1 - nz.mean()):.0f} % zeros", font=dict(size=13), x=0.5))
+fig.show()
+```
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+In practice
+:::
+
+::: {.mybox-body}
+
+* The computer solves this system (millions of unknowns) with dedicated algorithms
+* Soft tissues are **non-linear** (stiffen with stretch, large deformations):
+  * the system is solved **iteratively**: guess, correct, repeat (Newton's method)
+  * each iteration = one big linear solve
+* **Time-dependent** problems (breathing, heart beat): repeat for every time step
+
+:::
+
+::::
+
+:::
+
+::::
+
+::: {.maths}
+<details>
+<summary>∑ Maths behind it</summary>
+
+**Weak form** (principle of virtual work), linear elasticity: find $\vect{u}$ such that for all admissible $\vect{v}$
+$$ \int_\Omega \boldsymbol{\varepsilon}(\vect{v}) : \mathbb{C} : \boldsymbol{\varepsilon}(\vect{u}) \,\mathrm{d}\Omega = \int_\Omega \vect{f}\cdot\vect{v}\,\mathrm{d}\Omega + \int_{\partial\Omega_N} \vect{t}\cdot\vect{v}\,\mathrm{d}S $$
+Equivalently, $\vect{u}$ **minimises the potential energy** $E_p(\vect{u}) = \tfrac12\int_\Omega \boldsymbol{\varepsilon}:\mathbb{C}:\boldsymbol{\varepsilon} - \int_\Omega \vect{f}\cdot\vect{u} - \int_{\partial\Omega_N}\vect{t}\cdot\vect{u}$.
+
+**Galerkin**: $\vect{u}_h = \sum_i \vect{u}_i N_i$, $\vect{v} = N_j$ gives $\matrice{K}\vect{U} = \vect{F}$ with
+$$ K_{ji} = \int_\Omega \nabla N_j : \mathbb{C} : \nabla N_i \,\mathrm{d}\Omega, \qquad F_j = \int_\Omega \vect{f} N_j\,\mathrm{d}\Omega + \int_{\partial\Omega_N} \vect{t} N_j\,\mathrm{d}S $$
+**Non-linear** case (Newton): $\matrice{K}_T(\vect{U}^k)\,\Delta\vect{U} = \vect{F}_{\text{ext}} - \vect{F}_{\text{int}}(\vect{U}^k)$, $\;\vect{U}^{k+1} = \vect{U}^k + \Delta\vect{U}$.
+
+</details>
+:::
+
+## The full simulation workflow
+
+| Step | What happens | Who / what |
+|:------------|:-------------------------------------------|:--------------------------|
+| **1. Imaging** | CT, MRI, ultrasound of the patient | radiology |
+| **2. Segmentation** | Extract the organ's contour | manual, semi-automatic or AI |
+| **3. Meshing** | Fill the shape with elements | meshing software |
+| **4. Modelling** | Choose laws, parameters, boundary conditions | engineer + clinician |
+| **5. Solving** | Solve $\matrice{K}\vect{U}=\vect{F}$ (possibly many times) | solver (minutes to days) |
+| **6. Post-processing** | Displacements, strains, stresses, flows → clinically meaningful indicators | engineer + clinician |
+| **7. Verification and validation** | Is the computation right? Is the model right? | everyone |
+
+: {tbl-colwidths="[20,50,30]"}
+
+![](Figures/Course/workflow_strip.svg){.nostretch width="85%" fig-align="center"}
+
+::: {.fragment}
+
+* Every step introduces **errors and uncertainties**: geometry, parameters, mesh, model assumptions
+
+:::
+
+## Accuracy has a price
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+```{python}
+Nel = np.array([4, 8, 16, 32, 64, 128, 256])
+xx = np.linspace(0, 1, 20001)
+fx = f(xx); dfx = np.gradient(fx, xx)
+eL2, eEn = [], []
+for N in Nel:
+    xn = np.linspace(0, 1, N + 1)
+    uh = np.interp(xx, xn, f(xn))
+    duh = np.diff(f(xn))[np.clip(np.searchsorted(xn, xx, side="right") - 1, 0, N - 1)] / (1 / N)
+    eL2.append(np.sqrt(np.mean((fx - uh) ** 2)) / np.sqrt(np.mean(fx ** 2)))
+    eEn.append(np.sqrt(np.mean((dfx - duh) ** 2)) / np.sqrt(np.mean(dfx ** 2)))
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=Nel ** 3, y=100 * np.array(eL2), mode="lines+markers", line=dict(color=TEAL, width=3),
+                         marker=dict(size=9), name="L² error (displacement)",
+                         hovertemplate="%{x:.2s} unknowns<br>L² error %{y:.3f} %<extra></extra>"))
+fig.add_trace(go.Scatter(x=Nel ** 3, y=100 * np.array(eEn), mode="lines+markers", line=dict(color=PINK, width=3),
+                         marker=dict(size=9), name="Energy error (strain, stress)",
+                         hovertemplate="%{x:.2s} unknowns<br>energy error %{y:.2f} %<extra></extra>"))
+style(fig, 560, 420, "Number of unknowns in a 3D mesh (log)", "Relative error (%) (log)")
+fig.update_layout(legend=dict(x=0.02, y=0.02, xanchor="left", yanchor="bottom"))
+loglog(fig)
+fig.show()
+```
+
+:::
+
+::: {.column width="45%"}
+
+* Which error? Two common measures (linear elements):
+  * **L² error**: the gap on the **displacement** itself
+  * **Energy error**: the gap on its **gradient**, i.e. strains and stresses
+* **Halving** the element size in 3D:
+  * L² error divided by about **4**, energy error only by **2**
+  * number of unknowns multiplied by **8**
+  * computing time multiplied by **8 to 30**
+* There is always a **compromise** between accuracy and cost
+* **Mesh adaptation**: put small elements only where needed
+
+:::
+
+::::
+
+## Mesh adaptation: refine where it matters
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+![r-adaptivity: the nodes move to where the solution changes fast](Figures/Movies/r_adaptivity.mp4){height="330" loop="true" autoplay=true}
+
+:::
+
+::: {.column width="50%"}
+
+![rh-adaptivity: nodes move and elements are split](Figures/Movies/RH_adaptivity.mp4){height="330" loop="true" autoplay=true}
+
+:::
+
+::::
+
+* From our own work [@skardovaFiniteElementNeural2024a]: the mesh is **optimised automatically** together with the solution (we come back to this in Part 4)
+
+# 5. Limits: cost, uncertainty, trust {.part-slide}
+
+## How long does a simulation take?
+
+| Problem | Typical size | Typical time for **one** simulation |
+|:------------------------------|:----------:|:-------------------:|
+| Spring / 0D model (compliance, Windkessel) | 1 to 100 unknowns | microseconds |
+| 2D artery cross-section | 10⁴ | seconds |
+| 3D lung, linear elasticity | 10⁵ – 10⁶ | seconds to minutes |
+| 3D lung, non-linear poro-mechanics, breathing cycle | 10⁶ | minutes to hours |
+| 3D heart: electrophysiology + mechanics + blood flow | 10⁶ – 10⁸ | hours to days (on a cluster) |
+
+: Orders of magnitude only: they depend strongly on hardware and software {tbl-colwidths="[50,20,30]"}
+
+::: {.fragment}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Keep this table in mind
+:::
+
+::: {.mybox-body}
+
+* Personalising a model (Part 2) requires running it **hundreds to millions of times**
+* → **minutes × thousands = weeks**. This is the bottleneck that Parts 3 and 4 address.
+
+:::
+
+::::
+
+:::
+
+## Garbage in, garbage out
+
+:::: {.columns}
+
+::: {.column width="50%"}
+
+* A simulation is **only as good as its inputs**
+  * **Geometry**: segmentation errors, image resolution, breathing artefacts
+  * **Material law**: is the tissue model appropriate for this disease?
+  * **Boundary conditions**: what really holds the lung? what is the pleural pressure?
+  * **Parameters**: the stiffness of *this* patient's tissue is **unknown**
+* The last point is the most important: generic, "textbook" parameters give a generic, textbook lung
+
+```{python}
+Pg = np.linspace(5, 30, 60)                       # airway pressure (cmH2O), PEEP = 5
+fig = go.Figure()
+fig.add_trace(go.Scatter(x=np.r_[Pg, Pg[::-1]], y=np.r_[60 * (Pg - 5), 30 * (Pg[::-1] - 5)], fill="toself", fillcolor="rgba(58,70,245,0.15)",
+                         line=dict(width=0), name="textbook range, C = 30 to 60 mL/cmH₂O"))
+fig.add_trace(go.Scatter(x=Pg, y=20 * (Pg - 5), line=dict(color=PINK, width=3), name="this patient (stiff lung), C = 20 mL/cmH₂O"))
+style(fig, None, 270, "Airway pressure (cmH₂O)", "Volume (mL)", legend=dict(x=0.01, y=0.99, bgcolor="rgba(255,255,255,0.7)"))
+fig.update_layout(margin=dict(l=60, r=10, t=10, b=45))
+fig.show()
+```
+
+:::
+
+::: {.column width="50%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Verification, validation, uncertainty (VVUQ)
+:::
+
+::: {.mybox-body}
+
+* **Verification**: are we solving the equations **right**? (a numerical question)
+* **Validation**: are we solving the **right** equations? (compare with real measurements)
+* **Uncertainty quantification**: how confident are we in the prediction?
+* Required for regulatory use [@asmeVV402018;@vicecontiSilicoTrialsVerification2021]
+
+:::
+
+::::
+
+:::
+
+::::
+
+## Sources of error: where does the gap come from?
+
+We compare an **observation** $\vect{y}_{\text{obs}}$ with what our **computer** predicts, $\mathcal{M}_h(\vect{c};\hat{\boldsymbol{\mu}})$. The gap is a **sum of errors of different nature**:
+
+$$
+\vect{y}_{\text{obs}} - \mathcal{M}_h(\vect{c};\hat{\boldsymbol{\mu}}) =
+\underbrace{\vect{y}_{\text{obs}} - \vect{y}_{\text{true}}}_{\text{measurement}}
+\; + \; \underbrace{\vect{y}_{\text{true}} - \mathcal{M}(\vect{c};\boldsymbol{\mu})}_{\text{model}}
+\; + \; \underbrace{\mathcal{M}(\vect{c};\boldsymbol{\mu}) - \mathcal{M}(\vect{c};\hat{\boldsymbol{\mu}})}_{\text{parameters}}
+\; + \; \underbrace{\mathcal{M}(\vect{c};\hat{\boldsymbol{\mu}}) - \mathcal{M}_h(\vect{c};\hat{\boldsymbol{\mu}})}_{\text{computation}}
+$$
+
+:::: {.columns}
+
+::: {.column width="34%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Key messages
+:::
+
+::: {.mybox-body}
+
+* The four errors do **not** behave the same way, and are reduced by **different** actions
+* A very precise computation of a **wrong model** is still wrong
+* Before trusting a twin, ask **which error dominates**
+
+:::
+
+::::
+
+:::
+
+::: {.column width="66%"}
+
+| Error | Example | Reduced by |
+|:------------|:--------------------|:--------------------|
+| **Measurement** | image noise, segmentation, sensor drift | better data, repeated measures |
+| **Model** | missing physics (no airways, no blood), wrong material law | **validation**, richer models |
+| **Parameters** | stiffness poorly identified | more informative data, priors (Part 2) |
+| **Computation** | mesh too coarse, solver tolerance, round-off; later **surrogate** error (Part 3) | **verification**, mesh refinement |
+
+: {tbl-colwidths="[20,44,36]"}
+
+:::
+
+::::
+
+## Summary of Part 1
+
+:::: {.columns}
+
+::: {.column width="55%"}
+
+:::: {.mybox}
+
+::: {.mybox-header}
+Take-home messages
+:::
+
+::: {.mybox-body}
+
+* A **mechanistic model** = geometry + universal laws + material behaviour + boundary conditions + **parameters**
+* Simulation was born in **engineering** to replace costly tests; it is now **entering medicine** (FFR-CT, in silico trials, surgical planning)
+* A **digital twin** is a model **personalised** with patient data, **continuously updated**, used to **decide**
+* **FEM**: cut the organ into elements, describe the field by **nodal values × shape functions**, solve a big system $\matrice{K}\vect{U}=\vect{F}$
+* Accuracy costs **time**; and **parameters are patient-specific and unknown**
+
+:::
+
+::::
+
+:::
+
+::: {.column width="45%"}
+
+:::: {.mybox}
+
+::: {.mybox-header-bis}
+Discussion
+:::
+
+::: {.mybox-body}
+
+* In your specialty, which **clinical decision** would benefit from a "what if?" simulation?
+* Which **measurements** do you routinely have that could feed a model?
+* What would make you **trust** (or distrust) a simulation result?
+
+:::
+
+::::
+
+* **Next**: how do we find the parameters of *this* patient? → **Part 2**
+
+:::
+
+::::
