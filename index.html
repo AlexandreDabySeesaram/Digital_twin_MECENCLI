@@ -741,7 +741,7 @@ Viceconti, M., Pappalardo, F., Rodriguez, B., Horner, M., Bischoff, J., &amp; Mu
         }
           var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
           var mailtoRegex = new RegExp(/^mailto:/);
-            var filterRegex = new RegExp('/' + window.location.host + '/');
+            var filterRegex = new RegExp("https:\/\/AlexandreDabySeesaram\.github\.io\/Digital_twin_MECENCLI\/");
           var isInternal = (href) => {
               return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
           }
